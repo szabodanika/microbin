@@ -1,8 +1,9 @@
 use actix_multipart::Multipart;
 use actix_web::dev::ServiceRequest;
 use actix_web::web::Bytes;
-use actix_web::{error, Error};
-use actix_web_httpauth::extractors::basic::BasicAuth;
+use actix_web::Error;
+use actix_web_httpauth::extractors::basic::{self, BasicAuth};
+use actix_web_httpauth::extractors::AuthenticationError;
 use futures::TryStreamExt;
 
 use crate::args::ARGS;
@@ -21,7 +22,14 @@ pub async fn auth_validator(
         {
             Ok(req)
         }
-        _ => Err((error::ErrorBadRequest("Invalid login details."), req)),
+        // Answer a wrong login with a 401 Basic challenge, not a 400. Browsers only
+        // forget cached credentials and ask again on a 401; with a 400 they keep
+        // resending the stale login, so every page (and every upload, which the
+        // server rejects before reading its body) fails with no way to recover.
+        _ => {
+            let config = req.app_data::<basic::Config>().cloned().unwrap_or_default();
+            Err((AuthenticationError::from(config).into(), req))
+        }
     }
 }
 

@@ -10,6 +10,7 @@ use crate::util::db::read_all;
 use crate::util::telemetry::start_telemetry_thread;
 use actix_web::middleware::Condition;
 use actix_web::{middleware, web, App, HttpServer};
+use actix_web_httpauth::extractors::basic;
 use actix_web_httpauth::middleware::HttpAuthentication;
 use chrono::Local;
 use env_logger::Builder;
@@ -104,6 +105,9 @@ async fn main() -> std::io::Result<()> {
     HttpServer::new(move || {
         App::new()
             .app_data(data.clone())
+            // One realm for both the "no credentials" and the "wrong credentials"
+            // challenge, so browsers keep a single cached login for the site.
+            .app_data(basic::Config::default().realm("MicroBin"))
             .wrap(middleware::NormalizePath::trim())
             .wrap(
                 middleware::Logger::new(r#"%{r}a "%r" %s %b "%{Referer}i" "%{User-Agent}i" %T"#)
