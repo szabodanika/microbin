@@ -133,7 +133,14 @@ pub fn select_all_from_db() -> Vec<Pasta> {
     let _ = conn.execute("ALTER TABLE pasta ADD COLUMN attachments TEXT", params![]);
 
     let mut stmt = conn
-        .prepare("SELECT * FROM pasta ORDER BY created ASC")
+        // Name the columns: the row mapping below is positional, and `SELECT *` follows
+        // the table's physical order, which differs between databases created by
+        // CREATE TABLE (attachments before pasta_type) and older ones that gained
+        // `attachments` via ALTER TABLE (appended last). With `SELECT *` on a fresh
+        // database every pasta came back with pasta_type = "null" and no attachments.
+        .prepare(
+            "SELECT id, content, file_name, file_size, extension, read_only, private,              editable, encrypt_server, encrypt_client, encrypted_key, created, expiration,              last_read, read_count, burn_after_reads, pasta_type, attachments              FROM pasta ORDER BY created ASC",
+        )
         .expect("Failed to prepare SQL statement to load pastas");
 
     let pasta_iter = stmt
@@ -166,7 +173,20 @@ pub fn select_all_from_db() -> Vec<Pasta> {
                 last_read: row.get(13)?,
                 read_count: row.get(14)?,
                 burn_after_reads: row.get(15)?,
-                pasta_type: row.get(16)?,
+                pasta_type: {
+                    // Rows re-saved while the loader read columns out of order hold
+                    // "null" here; derive the type from the content as create does.
+                    // (is_valid_url panics on an empty string, so check that first.)
+                    let pasta_type: String = row.get(16)?;
+                    let content: String = row.get(1)?;
+                    if pasta_type == "text" || pasta_type == "url" {
+                        pasta_type
+                    } else if !content.is_empty() && crate::util::misc::is_valid_url(&content) {
+                        String::from("url")
+                    } else {
+                        String::from("text")
+                    }
+                },
                 attachments: match row.get::<_, Option<String>>(17) {
                     Ok(Some(json)) => serde_json::from_str(&json).unwrap_or(None),
                     _ => None,
