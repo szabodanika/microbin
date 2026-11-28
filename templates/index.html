@@ -276,6 +276,22 @@
         </div>
     </div>
 
+    <div id="upload-status" hidden
+        style="margin-top: 12px; padding: 10px 12px; border-radius: 6px; background: var(--background-alt, rgba(127,127,127,0.12));">
+        <div id="upload-progress-row" style="display: flex; align-items: center; gap: 10px;">
+            <progress id="upload-progress" max="100" style="flex: 1; height: 14px; margin: 0;"></progress>
+            <span id="upload-percent" style="min-width: 3.5em; text-align: right; font-variant-numeric: tabular-nums;"></span>
+            <button type="button" id="upload-cancel" style="margin: 0; padding: 4px 14px;">Cancel</button>
+        </div>
+        <div style="display: flex; align-items: flex-start; gap: 10px;">
+            <div id="upload-detail" style="flex: 1; margin-top: 6px; font-size: 0.85em; font-variant-numeric: tabular-nums;"></div>
+            <button type="button" id="upload-dismiss" hidden aria-label="Dismiss"
+                style="margin: 2px 0 0; padding: 0 8px; background: none; font-size: 1.1em; line-height: 1.4;">&times;</button>
+        </div>
+    </div>
+    <div id="upload-notice" aria-live="polite"
+        style="margin-top: 8px; font-size: 0.85em; opacity: 0; transition: opacity 0.4s; text-align: right;"></div>
+
     <input type="hidden" name="content" id="content">
     <input type="hidden" name="encrypt_client" id="encrypt_client">
     {% if args.encryption_server_side || args.enable_readonly %}
@@ -364,42 +380,205 @@
             return false;
         }
 
-        let showProgress = false;
-
+        // Upload with a progress bar, speed/ETA, Cancel, stall detection and real error
+        // messages. Without these a rejected or dropped upload left "Uploading..." on
+        // screen forever: XHR has no timeout by default, and when the server answers
+        // early (e.g. a stale login) the browser keeps the request open mid-body.
         submitButton.disabled = true;
-        submitButton.value = 'Uploading...';
+        submitButton.value = 'Checking...';
 
+        // Make sure the login is still accepted before sending (possibly gigabytes
+        // of) body: the server rejects bad credentials without reading the upload.
+        // A stale login makes the browser show its sign-in prompt here; Cancel works
+        // while it is open.
+        const check = new AbortController();
+        uploadUi.start(() => check.abort(), 'Checking your login...');
+        try {
+            const res = await fetch('{{ args.public_path_as_str() }}/', { cache: 'no-store', credentials: 'same-origin', signal: check.signal });
+            if (res.status === 401) {
+                uploadUi.fail('Your upload login was not accepted. Reload the page and sign in again.');
+                return false;
+            }
+        } catch (e) {
+            if (e.name === 'AbortError') uploadUi.cancelled();
+            else uploadUi.fail('Could not reach the server. Check your connection and try again.');
+            return false;
+        }
+
+        submitButton.value = 'Uploading...';
         const xhr = new XMLHttpRequest();
         xhr.open('POST', '{{ args.public_path_as_str() }}/upload', true);
 
+        let lastLoaded = 0, lastTime = performance.now(), speed = 0;
+        let lastProgressAt = Date.now(), uploadDone = false, failReason = null;
+        uploadUi.start(() => xhr.abort());
+
+        const STALL_WARN_MS = 30 * 1000, STALL_ABORT_MS = 120 * 1000;
+        const watchdog = setInterval(() => {
+            if (uploadDone) return;
+            const idle = Date.now() - lastProgressAt;
+            if (idle >= STALL_ABORT_MS) {
+                failReason = 'Upload failed: no data could be sent for 2 minutes, the connection stalled.';
+                xhr.abort();
+            } else if (idle >= STALL_WARN_MS) {
+                uploadUi.warn(`No data sent for ${Math.round(idle / 1000)}s, the connection may have stalled...`);
+            }
+        }, 2000);
+        const stopWatchdog = () => clearInterval(watchdog);
+
         xhr.upload.onprogress = function (event) {
-            if (showProgress) {
-                const progressPercent = Math.round((event.loaded / event.total) * 100);
-                if (progressPercent === 100) {
-                    submitButton.value = 'Processing...';
-                } else {
-                    submitButton.value = `${progressPercent}%`;
-                }
+            lastProgressAt = Date.now();
+            const now = performance.now();
+            const dt = (now - lastTime) / 1000;
+            if (dt >= 0.5 || event.loaded === event.total) {
+                const inst = (event.loaded - lastLoaded) / Math.max(dt, 0.001);
+                speed = speed ? speed * 0.7 + inst * 0.3 : inst; // smoothed bytes/s
+                lastLoaded = event.loaded; lastTime = now;
             }
+            if (!event.lengthComputable) {
+                uploadUi.detail(`${fmtBytes(event.loaded)} sent`);
+                return;
+            }
+            if (event.loaded >= event.total) {
+                uploadDone = true;
+                uploadUi.progress(100, 'Upload complete, the server is saving the file...');
+                submitButton.value = 'Processing...';
+                return;
+            }
+            const pct = Math.floor((event.loaded / event.total) * 100);
+            const eta = speed > 0 ? (event.total - event.loaded) / speed : 0;
+            uploadUi.progress(pct,
+                `${fmtBytes(event.loaded)} of ${fmtBytes(event.total)}` +
+                (speed > 0 ? ` · ${fmtBytes(speed)}/s · ${fmtDuration(eta)} left` : ''));
         };
 
-        xhr.onload = function () { // Use onload instead of onreadystatechange for cleaner status check
-             if (xhr.status === 200 || xhr.status === 302) {
+        const describe = (status) => ({
+            400: 'the server rejected the upload',
+            401: 'your upload login was not accepted; reload the page and sign in again',
+            403: 'uploads are not allowed',
+            413: 'the file is too large',
+            502: 'the file host is unreachable (502)',
+            503: 'the file host is unavailable (503)',
+            504: 'the upload timed out at the proxy (504)',
+        }[status] || `server error ${status}`);
+
+        // The server answered before the body finished uploading: it rejected the
+        // request, so stop sending instead of waiting on a request that never ends.
+        xhr.onreadystatechange = function () {
+            if (xhr.readyState === XMLHttpRequest.HEADERS_RECEIVED && !uploadDone && xhr.status >= 400) {
+                failReason = `Upload failed: ${describe(xhr.status)}.`;
+                xhr.abort();
+            }
+        };
+        xhr.onload = function () {
+            stopWatchdog();
+            if (xhr.status >= 200 && xhr.status < 400) {
+                uploadUi.finish();
                 window.location.href = xhr.responseURL;
-            } else {
-                submitButton.value = 'Failed';
-                submitButton.disabled = false;
+                return;
             }
+            uploadUi.fail(`Upload failed: ${describe(xhr.status)}.`);
         };
-
+        xhr.onerror = function () {
+            stopWatchdog();
+            uploadUi.fail('Upload failed: the connection dropped. Check your connection and try again.');
+        };
+        xhr.ontimeout = xhr.onerror;
+        xhr.onabort = function () {
+            stopWatchdog();
+            if (failReason) uploadUi.fail(failReason);
+            else uploadUi.cancelled();
+        };
 
         const formData = new FormData(form);
         xhr.send(formData);
-
-        showProgressTimeout = setTimeout(() => {
-            showProgress = true;
-        }, 1000);
     };
+
+    const uploadUi = (() => {
+        const box = document.getElementById('upload-status');
+        const row = document.getElementById('upload-progress-row');
+        const bar = document.getElementById('upload-progress');
+        const pctEl = document.getElementById('upload-percent');
+        const detailEl = document.getElementById('upload-detail');
+        const cancelBtn = document.getElementById('upload-cancel');
+        const dismissBtn = document.getElementById('upload-dismiss');
+        const notice = document.getElementById('upload-notice');
+        let onCancel = null, active = false, noticeTimer = null;
+        const leaveGuard = (e) => { e.preventDefault(); e.returnValue = ''; };
+
+        cancelBtn.addEventListener('click', () => {
+            if (onCancel && confirm('Cancel this upload?')) onCancel();
+        });
+        dismissBtn.addEventListener('click', () => { box.hidden = true; });
+
+        function end(label) {
+            active = false; onCancel = null;
+            window.removeEventListener('beforeunload', leaveGuard);
+            submitButton.disabled = false;
+            submitButton.value = label;
+        }
+        function flash(text) {
+            clearTimeout(noticeTimer);
+            notice.textContent = text;
+            notice.style.opacity = '0.75';
+            noticeTimer = setTimeout(() => { notice.style.opacity = '0'; }, 3000);
+        }
+        return {
+            start(cancelFn, text) {
+                onCancel = cancelFn; active = true;
+                box.hidden = false; row.style.display = 'flex';
+                cancelBtn.hidden = false; dismissBtn.hidden = true;
+                bar.removeAttribute('value'); // indeterminate until the first progress event
+                pctEl.textContent = '';
+                detailEl.textContent = text || 'Starting upload...';
+                detailEl.style.color = ''; detailEl.style.opacity = '0.8';
+                notice.style.opacity = '0';
+                window.addEventListener('beforeunload', leaveGuard);
+            },
+            progress(pct, text) {
+                bar.value = pct; pctEl.textContent = pct + '%';
+                detailEl.textContent = text; detailEl.style.color = '';
+            },
+            detail(text) { detailEl.textContent = text; detailEl.style.color = ''; },
+            warn(text) { detailEl.textContent = text; detailEl.style.color = '#e0a800'; },
+            finish() {
+                active = false;
+                window.removeEventListener('beforeunload', leaveGuard);
+                cancelBtn.hidden = true;
+                detailEl.textContent = 'Done, opening your upload...';
+            },
+            // Cancelled on purpose: no leftover panel, just a short-lived note.
+            cancelled() {
+                if (!active) return;
+                end('Save');
+                box.hidden = true;
+                flash('Upload cancelled.');
+            },
+            // Failed: hide the bar, keep the reason on screen until dismissed or retried.
+            fail(text) {
+                if (!active) return;
+                end('Retry');
+                row.style.display = 'none';
+                detailEl.textContent = text;
+                detailEl.style.color = '#d9534f'; detailEl.style.opacity = '1';
+                dismissBtn.hidden = false;
+            },
+        };
+    })();
+
+    function fmtBytes(n) {
+        const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+        let i = 0;
+        while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+        return `${n.toFixed(n >= 100 || i === 0 ? 0 : 1)} ${u[i]}`;
+    }
+
+    function fmtDuration(s) {
+        s = Math.max(0, Math.round(s));
+        if (s < 60) return `${s}s`;
+        const m = Math.floor(s / 60), h = Math.floor(m / 60);
+        return h ? `${h}h ${m % 60}m` : `${m}m ${s % 60}s`;
+    }
 
     function encryptWithPassword(password, plaintext) {
         const passwordBytes = aesjs.utils.utf8.toBytes(password.padStart(32, "#"));
