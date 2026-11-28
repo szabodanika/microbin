@@ -109,6 +109,34 @@ pub fn is_valid_expiration(expiration: &str, max_expiry: &str) -> bool {
     current_index <= max_index
 }
 
+/// filehost patch: deletes the files an upload wrote if the request never completes
+/// (client cancelled or the connection dropped, which drops this future; size limit;
+/// bad uploader password; any `?` error). Upstream left those partial files on disk
+/// forever. Only the files this request created are removed, never the whole folder,
+/// because pasta ids are short and a folder could belong to another pasta.
+struct UploadCleanup {
+    files: Vec<String>,
+    dir: String,
+    armed: bool,
+}
+
+impl Drop for UploadCleanup {
+    fn drop(&mut self) {
+        if !self.armed || self.files.is_empty() {
+            return;
+        }
+        for f in &self.files {
+            let _ = std::fs::remove_file(f);
+        }
+        let _ = std::fs::remove_dir(&self.dir); // only succeeds if now empty
+        log::warn!(
+            "Upload did not complete; removed {} partial file(s) in {}",
+            self.files.len(),
+            self.dir
+        );
+    }
+}
+
 pub async fn create(
     data: web::Data<AppState>,
     mut payload: Multipart,
@@ -139,6 +167,12 @@ pub async fn create(
         pasta_type: String::from(""),
         expiration: expiration_to_timestamp(&ARGS.default_expiry, timenow),
         attachments: None,
+    };
+
+    let mut cleanup = UploadCleanup {
+        files: Vec::new(),
+        dir: format!("{}/attachments/{}", ARGS.data_dir, new_pasta.id_as_animals()),
+        armed: true,
     };
 
     let mut random_key: String = String::from("");
@@ -290,6 +324,7 @@ pub async fn create(
                     &file.name()
                 );
 
+                cleanup.files.push(filepath.clone());
                 let mut f = web::block(|| std::fs::File::create(filepath)).await??;
                 let mut size = 0;
                 while let Some(chunk) = field.try_next().await? {
@@ -383,6 +418,7 @@ pub async fn create(
             }
         }
     }
+    cleanup.armed = false; // saved: keep the files
 
     let slug = if ARGS.hash_ids {
         to_hashids(id)
