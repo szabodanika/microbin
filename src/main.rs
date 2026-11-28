@@ -8,10 +8,7 @@ use crate::endpoints::{
 use crate::pasta::Pasta;
 use crate::util::db::read_all;
 use crate::util::telemetry::start_telemetry_thread;
-use actix_web::middleware::Condition;
 use actix_web::{middleware, web, App, HttpServer};
-use actix_web_httpauth::extractors::basic;
-use actix_web_httpauth::middleware::HttpAuthentication;
 use chrono::Local;
 use env_logger::Builder;
 use log::LevelFilter;
@@ -105,9 +102,6 @@ async fn main() -> std::io::Result<()> {
     HttpServer::new(move || {
         App::new()
             .app_data(data.clone())
-            // One realm for both the "no credentials" and the "wrong credentials"
-            // challenge, so browsers keep a single cached login for the site.
-            .app_data(basic::Config::default().realm("MicroBin"))
             .wrap(middleware::NormalizePath::trim())
             .wrap(
                 middleware::Logger::new(r#"%{r}a "%r" %s %b "%{Referer}i" "%{User-Agent}i" %T"#)
@@ -143,11 +137,8 @@ async fn main() -> std::io::Result<()> {
             // Protected Services (Require Login)
             .service(
                 web::scope("")
-                    .wrap(Condition::new(
-                        ARGS.auth_basic_username.is_some()
-                            && ARGS.auth_basic_username.as_ref().unwrap().trim() != "",
-                        HttpAuthentication::basic(util::auth::auth_validator),
-                    ))
+                    // Basic auth (when configured) plus a session cookie; see util::auth.
+                    .wrap(middleware::from_fn(util::auth::require_login))
                     .service(create::index)
                     .service(auth_admin::auth_admin)
                     .service(auth_admin::auth_admin)
