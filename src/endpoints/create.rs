@@ -109,22 +109,30 @@ pub fn is_valid_expiration(expiration: &str, max_expiry: &str) -> bool {
     current_index <= max_index
 }
 
-/// Random bits of a paste id: too many to enumerate, yet at most seven animal
-/// names. Older, shorter ids keep working.
-const ID_BITS: u32 = 40;
+/// One animal name holds one of 64 values.
+const BITS_PER_NAME: u32 = 6;
+/// Ids are stored as signed 64-bit integers.
+const MAX_ID_BITS: u32 = 60;
+/// After this many taken ids in a row, addresses are getting crowded.
+const TRIES_PER_LENGTH: usize = 32;
 
 /// Picks an id nobody uses and claims it for this upload. The paste list must
 /// stay locked until the claim is made, so two uploads cannot get the same id.
+/// The id gets longer than configured only when the shorter ones run out.
 fn claim_new_id(pastas: &[Pasta]) -> (u64, UploadInProgress) {
+    let mut bits = ARGS.id_length * BITS_PER_NAME;
     loop {
-        let id = rand::thread_rng().gen_range(0..1u64 << ID_BITS);
-        let slug = id_to_slug(id);
-        let taken = pastas.iter().any(|pasta| pasta.id == id)
-            || is_in_progress(&slug)
-            || is_being_viewed(&slug);
-        if !taken {
-            return (id, UploadInProgress::start(slug));
+        for _ in 0..TRIES_PER_LENGTH {
+            let id = rand::thread_rng().gen_range(0..1u64 << bits);
+            let slug = id_to_slug(id);
+            let taken = pastas.iter().any(|pasta| pasta.id == id)
+                || is_in_progress(&slug)
+                || is_being_viewed(&slug);
+            if !taken {
+                return (id, UploadInProgress::start(slug));
+            }
         }
+        bits = (bits + BITS_PER_NAME).min(MAX_ID_BITS);
     }
 }
 

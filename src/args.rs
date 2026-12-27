@@ -101,6 +101,12 @@ pub struct Args {
     #[clap(long, env = "MICROBIN_WARN_BEFORE_BURN", action = clap::ArgAction::Set, default_value_t = false)]
     pub warn_before_burn: bool,
 
+    /// Length of new upload addresses, in animal names (hash ids grow alike).
+    /// Longer addresses are harder to guess.
+    #[clap(long, env = "MICROBIN_ID_LENGTH", default_value_t = 3,
+        value_parser = clap::value_parser!(u32).range(1..=10))]
+    pub id_length: u32,
+
     #[clap(long, env = "MICROBIN_WIDE")]
     pub wide: bool,
 
@@ -248,6 +254,7 @@ impl Args {
             enable_burn_after: self.enable_burn_after,
             default_burn_after: self.default_burn_after,
             warn_before_burn: self.warn_before_burn,
+            id_length: self.id_length,
             wide: self.wide,
             qr: self.qr,
             eternal_pasta: self.eternal_pasta,

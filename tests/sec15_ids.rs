@@ -9,9 +9,13 @@ use common::{slug_to_id, Form, Server, STATUS_FOUND};
 use rusqlite::{params, Connection};
 
 const SAMPLE_SIZE: usize = 40;
-/// With about 40 random bits, all 40 samples staying below 2^36 has a chance of 2^-160.
+const ID_LENGTH_ENV: &str = "MICROBIN_ID_LENGTH";
+const DEFAULT_SLUG_WORDS: usize = 3;
+/// Seven names are 42 bits; all 40 samples staying below 2^36 has a chance of 2^-240.
+const LONG_SLUG_WORDS: usize = 7;
 const MIN_EXPECTED_MAX_ID: u64 = 1 << 36;
-const MAX_SLUG_WORDS: usize = 7;
+/// More than the 64 ids that one animal name can tell apart.
+const UPLOADS_PAST_ONE_NAME: usize = 100;
 /// Enough uploads to make a 16-bit collision practically certain (about 17 expected).
 const FLOOD_UPLOADS: usize = 1500;
 const LOG_TAIL_CHARS: usize = 1500;
@@ -20,19 +24,46 @@ fn text_paste(content: &str) -> Form {
     Form::new().text("content", content).text("privacy", "public")
 }
 
-#[test]
-fn new_ids_come_from_a_large_space() {
-    let server = Server::start();
-    let slugs: Vec<String> = (0..SAMPLE_SIZE)
+fn create_samples(server: &Server, count: usize) -> Vec<String> {
+    (0..count)
         .map(|i| server.create(&text_paste(&format!("sample {i}"))))
-        .collect();
+        .collect()
+}
+
+fn words(slug: &str) -> usize {
+    slug.split('-').count()
+}
+
+#[test]
+fn addresses_stay_short_by_default() {
+    let slugs = create_samples(&Server::start(), SAMPLE_SIZE);
+
+    assert!(
+        slugs.iter().all(|slug| words(slug) <= DEFAULT_SLUG_WORDS),
+        "{slugs:?}"
+    );
+}
+
+#[test]
+fn running_out_of_short_addresses_makes_them_longer() {
+    let server = Server::start_with(&[(ID_LENGTH_ENV, "1")]);
+
+    let slugs = create_samples(&server, UPLOADS_PAST_ONE_NAME);
+
+    assert_eq!(
+        slugs.iter().collect::<HashSet<_>>().len(),
+        UPLOADS_PAST_ONE_NAME,
+        "addresses repeat: {slugs:?}"
+    );
+}
+
+#[test]
+fn longer_ids_can_be_configured() {
+    let server = Server::start_with(&[(ID_LENGTH_ENV, &LONG_SLUG_WORDS.to_string())]);
+    let slugs = create_samples(&server, SAMPLE_SIZE);
 
     for slug in &slugs {
-        let words = slug.split('-').count();
-        assert!(
-            words <= MAX_SLUG_WORDS,
-            "slug {slug:?} has {words} words, more than {MAX_SLUG_WORDS}"
-        );
+        assert!(words(slug) <= LONG_SLUG_WORDS, "slug {slug:?} is too long");
     }
     let ids: Vec<u64> = slugs.iter().map(|s| slug_to_id(s)).collect();
     let max = ids.iter().copied().max().expect("samples");
