@@ -3,7 +3,7 @@ use crate::endpoints::errors::ErrorTemplate;
 use crate::util::animalnumbers::to_u64;
 use crate::util::db::update;
 use crate::util::hashids::to_u64 as hashid_to_u64;
-use crate::util::misc::{decrypt, encrypt, remove_expired};
+use crate::util::misc::{encrypt, remove_expired};
 use crate::{AppState, Pasta, ARGS};
 use actix_multipart::Multipart;
 use actix_web::error::ErrorBadRequest;
@@ -163,32 +163,17 @@ pub async fn post_edit_private(
         if !pastas[index].verify_password(&password) {
             return Ok(incorrect_private_password(&pastas[index]));
         }
-        let original_content = pastas[index].content.to_owned();
-
-        // decrypt content temporarily
-        if let Ok(content) = decrypt(&original_content, &password) {
-            pastas[index].content = content;
-            // save pasta in database
-            update(Some(&pastas), Some(&pastas[index]));
-        }
-
         // serve pasta in template
-        let response = HttpResponse::Ok().content_type("text/html; charset=utf-8").body(
+        return Ok(HttpResponse::Ok().content_type("text/html; charset=utf-8").body(
             EditTemplate {
-                pasta: &pastas[index],
+                pasta: &pastas[index].readable(&password),
                 args: &ARGS,
                 path: &String::from("submit_edit_private"),
                 status: &String::from(""),
             }
             .render()
             .unwrap(),
-        );
-
-        if pastas[index].content != original_content {
-            pastas[index].content = original_content;
-        }
-
-        return Ok(response);
+        ));
     }
     Ok(HttpResponse::Ok()
         .content_type("text/html; charset=utf-8")

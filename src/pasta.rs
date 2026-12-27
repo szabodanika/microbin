@@ -72,7 +72,7 @@ impl PastaFile {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Pasta {
     pub id: u64,
     pub content: String,
@@ -122,6 +122,18 @@ impl Pasta {
         } else {
             format!("{directory}/data.enc")
         }
+    }
+
+    /// A copy for one response, with server-encrypted text decrypted. Decrypted
+    /// text must never reach the stored paste, which is written to disk.
+    pub fn readable(&self, password: &str) -> Pasta {
+        let mut readable = self.clone();
+        if self.encrypt_server {
+            if let Ok(content) = decrypt(&self.content, password) {
+                readable.content = content;
+            }
+        }
+        readable
     }
 
     /// Whether `password` may view or change this paste. An empty password never

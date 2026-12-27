@@ -5,7 +5,7 @@ use crate::util::animalnumbers::to_u64;
 use crate::util::auth;
 use crate::util::db::update;
 use crate::util::hashids::to_u64 as hashid_to_u64;
-use crate::util::misc::{decrypt, remove_expired};
+use crate::util::misc::remove_expired;
 use crate::AppState;
 use actix_multipart::Multipart;
 use actix_web::{get, post, web, Error, HttpRequest, HttpResponse};
@@ -67,31 +67,19 @@ fn pastaresponse(
             update(Some(&pastas), Some(&pastas[index]));
         }
 
-        let original_content = pastas[index].content.to_owned();
-
-        // decrypt content temporarily
-        if pastas[index].encrypt_server {
-            if !pastas[index].verify_password(&password) {
-                return incorrect_password(&pastas[index]);
-            }
-            if let Ok(content) = decrypt(&original_content, &password) {
-                pastas[index].content = content;
-            }
+        if pastas[index].encrypt_server && !pastas[index].verify_password(&password) {
+            return incorrect_password(&pastas[index]);
         }
 
         // serve pasta in template
         let response = HttpResponse::Ok().content_type("text/html; charset=utf-8").body(
             PastaTemplate {
-                pasta: &pastas[index],
+                pasta: &pastas[index].readable(&password),
                 args: &ARGS,
             }
             .render()
             .unwrap(),
         );
-
-        if pastas[index].content != original_content {
-            pastas[index].content = original_content;
-        }
 
         // get current unix time in seconds
         let timenow: i64 = match SystemTime::now().duration_since(UNIX_EPOCH) {
@@ -384,16 +372,8 @@ pub async fn postrawpasta(
         // save the updated read count
         update(Some(&pastas), Some(&pastas[index]));
 
-        let original_content = pastas[index].content.to_owned();
-
-        // decrypt content temporarily
-        if pastas[index].encrypt_server {
-            if !pastas[index].verify_password(&password) {
-                return Ok(incorrect_password(&pastas[index]));
-            }
-            if let Ok(content) = decrypt(&original_content, &password) {
-                pastas[index].content = content;
-            }
+        if pastas[index].encrypt_server && !pastas[index].verify_password(&password) {
+            return Ok(incorrect_password(&pastas[index]));
         }
 
         // get current unix time in seconds
@@ -414,11 +394,7 @@ pub async fn postrawpasta(
         // send raw content of pasta
         let response = Ok(HttpResponse::Ok()
             .content_type("text/plain; charset=utf-8")
-            .body(pastas[index].content.to_owned()));
-
-        if pastas[index].content != original_content {
-            pastas[index].content = original_content;
-        }
+            .body(pastas[index].readable(&password).content));
 
         return response;
     }
