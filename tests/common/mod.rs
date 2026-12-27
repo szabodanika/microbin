@@ -319,6 +319,14 @@ fn spawn(dir: &tempfile::TempDir, port: u16, env: &[(String, String)]) -> Child 
         .expect("start microbin")
 }
 
+/// The upload form of a server-encrypted paste.
+pub fn private_paste(content: &str, password: &str) -> Form {
+    Form::new()
+        .text("content", content)
+        .text("privacy", "private")
+        .text("plain_key", password)
+}
+
 fn multipart_content_type() -> String {
     format!("multipart/form-data; boundary={BOUNDARY}")
 }

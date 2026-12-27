@@ -7,6 +7,10 @@ use std::net::IpAddr;
 use std::str::FromStr;
 use crate::fs;
 
+/// The admin password earlier versions came with. Everyone knows it, so it is
+/// treated like no password at all.
+const PUBLISHED_ADMIN_PASSWORD: &str = "m1cr0b1n";
+
 lazy_static! {
     pub static ref ARGS: Args = Args::parse();
 }
@@ -23,7 +27,8 @@ pub struct Args {
     #[clap(long, env = "MICROBIN_ADMIN_USERNAME", default_value = "admin")]
     pub auth_admin_username: SecretArg,
 
-    #[clap(long, env = "MICROBIN_ADMIN_PASSWORD", default_value = "m1cr0b1n")]
+    /// Admin access stays off until this is set.
+    #[clap(long, env = "MICROBIN_ADMIN_PASSWORD", default_value = "")]
     pub auth_admin_password: SecretArg,
 
     #[clap(long, env = "MICROBIN_EDITABLE", action = clap::ArgAction::Set, default_value_t = true)]
@@ -161,6 +166,16 @@ pub struct Args {
 }
 
 impl Args {
+    pub fn admin_enabled(&self) -> bool {
+        !self.auth_admin_password.is_empty()
+            && *self.auth_admin_password != PUBLISHED_ADMIN_PASSWORD
+    }
+
+    /// Whether `password` grants admin rights.
+    pub fn is_admin_password(&self, password: &str) -> bool {
+        self.admin_enabled() && *self.auth_admin_password == password
+    }
+
     pub fn public_path_as_str(&self) -> String {
         if self.public_path.is_some() {
             self.public_path.as_ref().unwrap().to_string()

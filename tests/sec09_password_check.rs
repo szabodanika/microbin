@@ -8,8 +8,8 @@ use common::{Form, Reply, Server, STATUS_FOUND, STATUS_OK};
 
 const PASSWORD: &str = "owner-password";
 const RANDOM_KEY: &str = "k3y0fth3s3cr3tpa";
-/// MicroBin's default administrator password, allowed to delete read-only pastes.
-const ADMIN_PASSWORD: &str = "m1cr0b1n";
+/// The operator's administrator password, allowed to delete read-only pastes.
+const ADMIN_PASSWORD: &str = "operator-chosen-password";
 const WRONG_PASSWORDS: [Option<&str>; 3] = [Some("wrong-password"), Some(""), None];
 const SECRET_TEXT: &str = "original-secret-text";
 const REPLACEMENT: &str = "attacker-replacement-text";
@@ -313,7 +313,7 @@ fn readonly_owner_can_edit_and_delete() {
 
 #[test]
 fn admin_password_can_delete_readonly_paste_without_password() {
-    let server = Server::start();
+    let server = Server::start_with(&[("MICROBIN_ADMIN_PASSWORD", ADMIN_PASSWORD)]);
     let slug = Kind::ReadOnlyWithoutPassword.create(&server);
     assert_owner_can_delete(&server, &slug, ADMIN_PASSWORD);
 }

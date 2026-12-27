@@ -118,6 +118,12 @@ async fn main() -> std::io::Result<()> {
         ARGS.port.to_string()
     );
 
+    if !ARGS.admin_enabled() {
+        log::warn!(
+            "Admin access is off. Set MICROBIN_ADMIN_PASSWORD to a password of your own to use it."
+        );
+    }
+
     match fs::create_dir_all(format!("{}/public", ARGS.data_dir)) {
         Ok(dir) => dir,
         Err(error) => {

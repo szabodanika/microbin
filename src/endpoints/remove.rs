@@ -79,7 +79,7 @@ pub async fn post_remove(
     for (i, pasta) in pastas.iter().enumerate() {
         if Some(pasta.id) == id {
             if pastas[i].readonly || pastas[i].encrypt_server || !pastas[i].editable {
-                let is_admin = !password.is_empty() && password == *ARGS.auth_admin_password;
+                let is_admin = ARGS.is_admin_password(&password);
                 if !is_admin && !pasta.verify_password(&password) {
                     return Ok(HttpResponse::Found()
                         .append_header((
