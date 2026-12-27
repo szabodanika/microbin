@@ -203,6 +203,16 @@ fn urlresponse(data: web::Data<AppState>, id: web::Path<String>) -> HttpResponse
     }
 
     if found {
+        // this route takes no password, so it cannot open encrypted pastes
+        if pastas[index].encrypt_server {
+            return HttpResponse::Found()
+                .append_header((
+                    "Location",
+                    format!("{}/auth/{}", ARGS.public_path_as_str(), pastas[index].id_as_animals()),
+                ))
+                .finish();
+        }
+
         // increment read count
         pastas[index].read_count += 1;
 

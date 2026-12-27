@@ -41,6 +41,16 @@ pub async fn get_archive(
     if found {
         let pasta = &pastas[index];
 
+        // this route takes no password, so it serves unencrypted pastes only
+        if pasta.encrypt_server {
+            return Ok(HttpResponse::Found()
+                .append_header((
+                    "Location",
+                    format!("{}/auth/{}", ARGS.public_path_as_str(), pasta.id_as_animals()),
+                ))
+                .finish());
+        }
+
         // Create a temporary file for the zip
         let zip_file = tempfile::tempfile()?;
         let mut zip = zip::ZipWriter::new(zip_file);
@@ -59,72 +69,15 @@ pub async fn get_archive(
             Ok(())
         };
 
-        // Add primary file
-        if let Some(file) = &pasta.file {
-            let file_path = if pasta.encrypt_server {
-                // If encrypted, we download the encrypted data
-                 format!(
-                    "{}/attachments/{}/{}.enc",
-                    ARGS.data_dir,
-                    pasta.id_as_animals(),
-                    file.name()
-                )
-            } else {
-                 format!(
-                    "{}/attachments/{}/{}",
-                    ARGS.data_dir,
-                    pasta.id_as_animals(),
-                    file.name()
-                )
-            };
-            
-            // Check if .enc exists, if not try legacy data.enc for encrypted
-             let mut final_path = PathBuf::from(&file_path);
-             if pasta.encrypt_server && !final_path.exists() {
-                  final_path = PathBuf::from(format!(
-                    "{}/attachments/{}/data.enc",
-                    ARGS.data_dir,
-                    pasta.id_as_animals()
-                ));
-             }
-
-            if final_path.exists() {
-                 let filename = if pasta.encrypt_server {
-                     format!("{}.enc", file.name())
-                 } else {
-                     file.name().to_string()
-                 };
-                add_file_to_zip(&filename, final_path)?;
-            }
-        }
-
-        // Add attachments
-        if let Some(attachments) = &pasta.attachments {
-            for file in attachments {
-                 let file_path = if pasta.encrypt_server {
-                    format!(
-                        "{}/attachments/{}/{}.enc",
-                        ARGS.data_dir,
-                        pasta.id_as_animals(),
-                        file.name()
-                    )
-                } else {
-                    format!(
-                        "{}/attachments/{}/{}",
-                        ARGS.data_dir,
-                        pasta.id_as_animals(),
-                        file.name()
-                    )
-                };
-                 let final_path = PathBuf::from(&file_path);
-                 if final_path.exists() {
-                     let filename = if pasta.encrypt_server {
-                         format!("{}.enc", file.name())
-                     } else {
-                         file.name().to_string()
-                     };
-                    add_file_to_zip(&filename, final_path)?;
-                 }
+        for file in pasta.files() {
+            let path = PathBuf::from(format!(
+                "{}/attachments/{}/{}",
+                ARGS.data_dir,
+                pasta.id_as_animals(),
+                file.name()
+            ));
+            if path.exists() {
+                add_file_to_zip(file.name(), path)?;
             }
         }
 

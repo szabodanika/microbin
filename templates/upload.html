@@ -39,7 +39,7 @@
     <option value="list">List</option>
   </select>
   {%- endif %}
-  {% if !pasta.encrypt_client && pasta.attachments.is_some() %}
+  {% if !pasta.encrypt_server && pasta.attachments.is_some() %}
   <button id="download-all-unencrypted-button" class="small-button" onclick="window.location.href='{{ args.public_path_as_str() }}/archive/{{pasta.id_as_animals()}}'">Download all as ZIP</button>
   {%- endif %}
   
