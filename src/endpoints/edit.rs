@@ -1,8 +1,9 @@
 use crate::args::Args;
 use crate::endpoints::errors::ErrorTemplate;
 use crate::pasta::slug_to_id;
+use crate::util::crypto::Key;
 use crate::util::db::update;
-use crate::util::misc::{encrypt, remove_expired};
+use crate::util::misc::remove_expired;
 use crate::util::multipart::text_field;
 use crate::{AppState, Pasta, ARGS};
 use actix_multipart::Multipart;
@@ -126,6 +127,8 @@ pub async fn post_edit_private(
         }
     }
 
+    data.check_password_unlocked(id, &password);
+
     // get access to the pasta collection
     let mut pastas = data.lock_pastas();
 
@@ -184,6 +187,11 @@ pub async fn post_submit_edit_private(
         }
     }
 
+    // derived before locking the list: it takes long
+    let new_key = data
+        .check_password_unlocked(id, &password)
+        .then(|| Key::new(&password));
+
     // get access to the pasta collection
     let mut pastas = data.lock_pastas();
 
@@ -205,9 +213,10 @@ pub async fn post_submit_edit_private(
         if !pastas[index].verify_password(&password) {
             return Ok(incorrect_private_password(&pastas[index]));
         }
-        pastas[index].content = encrypt(&new_content, &password);
+        let key = new_key.unwrap_or_else(|| Key::new(&password));
+        pastas[index].content = key.encrypt_text(&new_content);
         // keeps the paste openable when it has no content left
-        pastas[index].encrypted_key = Some(encrypt(&pastas[index].id.to_string(), &password));
+        pastas[index].encrypted_key = Some(key.encrypt_text(&pastas[index].id.to_string()));
         // save pasta in database
         update(Some(&pastas), Some(&pastas[index]));
 
@@ -243,6 +252,10 @@ pub async fn post_edit(
         }
     }
 
+    let new_key = data
+        .check_password_unlocked(id, &password)
+        .then(|| Key::new(&password));
+
     let mut pastas = data.lock_pastas();
 
     remove_expired(&mut pastas);
@@ -261,7 +274,9 @@ pub async fn post_edit(
                 .finish());
         }
         pastas[i].content = if pastas[i].encrypt_server {
-            encrypt(&new_content, &password)
+            new_key
+                .unwrap_or_else(|| Key::new(&password))
+                .encrypt_text(&new_content)
         } else {
             new_content
         };

@@ -1,9 +1,10 @@
 use crate::pasta::{id_to_slug, Pasta, PastaFile};
+use crate::util::crypto::Key;
 use crate::util::db::insert;
 use crate::util::multipart::text_field;
 use crate::util::uploads::{is_in_progress, UploadInProgress};
 use crate::util::view_grants::{self, is_being_viewed, Purpose};
-use crate::util::misc::{encrypt, encrypt_file, text_pasta_type};
+use crate::util::misc::text_pasta_type;
 use crate::args::{Args, ARGS};
 use crate::AppState;
 use actix_multipart::Multipart;
@@ -314,19 +315,24 @@ pub async fn create(
 
     // secret pastes use this field for the browser's encrypted key
     let server_password = new_pasta.encrypt_server && !new_pasta.encrypt_client;
-    if plain_key != *"" && (new_pasta.readonly || server_password) {
-        new_pasta.encrypted_key = Some(encrypt(id.to_string().as_str(), &plain_key));
-    }
-
-    if new_pasta.encrypt_server && !new_pasta.readonly && new_pasta.content != *"" {
-        if new_pasta.encrypt_client {
-            new_pasta.content = encrypt(&new_pasta.content, &random_key);
+    let needs_verifier = plain_key != *"" && (new_pasta.readonly || server_password);
+    let encrypts_contents = new_pasta.encrypt_server && !new_pasta.readonly;
+    // one key derivation serves everything stored for this paste
+    let key = (needs_verifier || encrypts_contents).then(|| {
+        Key::new(if new_pasta.encrypt_client {
+            &random_key
         } else {
-            new_pasta.content = encrypt(&new_pasta.content, &plain_key);
-        }
+            &plain_key
+        })
+    });
+
+    if let Some(key) = key.as_ref().filter(|_| needs_verifier) {
+        new_pasta.encrypted_key = Some(key.encrypt_text(&id.to_string()));
     }
 
-    if new_pasta.encrypt_server && !new_pasta.readonly {
+    if let Some(key) = key.as_ref().filter(|_| encrypts_contents) {
+        new_pasta.content = key.encrypt_text(&new_pasta.content);
+
         let mut files_to_encrypt: Vec<&PastaFile> = Vec::new();
         if let Some(file) = &new_pasta.file {
             files_to_encrypt.push(file);
@@ -344,11 +350,7 @@ pub async fn create(
                 &new_pasta.id_as_animals(),
                 &file.name()
             );
-            if new_pasta.encrypt_client {
-                encrypt_file(&random_key, &filepath).expect("Failed to encrypt file with random key")
-            } else {
-                encrypt_file(&plain_key, &filepath).expect("Failed to encrypt file with plain key")
-            }
+            key.encrypt_file(&filepath).expect("Failed to encrypt file");
         }
     }
 

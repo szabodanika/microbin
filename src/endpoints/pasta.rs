@@ -25,10 +25,12 @@ fn pastaresponse(
     password: String,
     skip_increment: bool,
 ) -> HttpResponse {
+    let id = slug_to_id(&id);
+
+    data.check_password_unlocked(id, &password);
+
     // get access to the pasta collection
     let mut pastas = data.lock_pastas();
-
-    let id = slug_to_id(&id);
 
     // remove expired pastas (including this one if needed)
     remove_expired(&mut pastas);
@@ -293,10 +295,12 @@ pub async fn postrawpasta(
 ) -> Result<HttpResponse, Error> {
     let password = auth::password_from_multipart(payload).await?;
 
+    let id = slug_to_id(&id);
+
+    data.check_password_unlocked(id, &password);
+
     // get access to the pasta collection
     let mut pastas = data.lock_pastas();
-
-    let id = slug_to_id(&id);
 
     // remove expired pastas (including this one if needed)
     remove_expired(&mut pastas);

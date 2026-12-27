@@ -915,6 +915,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a"
 dependencies = [
  "generic-array",
+ "rand_core",
  "typenum",
 ]
 
@@ -2162,8 +2163,10 @@ dependencies = [
  "actix-multipart",
  "actix-web",
  "actix-web-httpauth",
+ "aes-gcm",
  "askama",
  "askama-filters",
+ "base64 0.22.1",
  "bytesize",
  "chrono",
  "clap",
@@ -2178,6 +2181,7 @@ dependencies = [
  "mime_guess",
  "once_cell",
  "openssl",
+ "pbkdf2",
  "percent-encoding",
  "qrcode-generator",
  "rand",
@@ -2189,6 +2193,7 @@ dependencies = [
  "sanitize-filename",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "syntect",
  "tempfile",
  "webpki-roots 0.26.11",

@@ -3,14 +3,14 @@ use chrono::{Datelike, Local, TimeZone, Timelike};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
 use std::fmt;
-use std::fs::File;
+use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::args::ARGS;
 use crate::util::animalnumbers::{to_animal_names, to_u64 as animal_names_to_u64};
+use crate::util::crypto::{decrypt_bytes, decrypt_text};
 use crate::util::hashids::{to_hashids, to_u64 as hashid_to_u64};
-use crate::util::misc::{decrypt, decrypt_file};
 use crate::util::syntaxhighlighter::html_highlight;
 
 /// Replaced in uploaded file names: spaces, and characters that are markup or
@@ -177,7 +177,7 @@ impl Pasta {
     pub fn readable(&self, password: &str) -> Pasta {
         let mut readable = self.clone();
         if self.encrypt_server {
-            if let Ok(content) = decrypt(&self.content, password) {
+            if let Ok(content) = decrypt_text(&self.content, password) {
                 readable.content = content;
             }
         }
@@ -194,18 +194,18 @@ impl Pasta {
         // For secret pastes this field holds the browser's encrypted key instead.
         let verifier = self.encrypted_key.as_deref().filter(|key| !key.is_empty());
         if let (false, Some(verifier)) = (self.encrypt_client, verifier) {
-            return decrypt(verifier, password).is_ok_and(|id| id == self.id.to_string());
+            return decrypt_text(verifier, password).is_ok_and(|id| id == self.id.to_string());
         }
         if self.readonly || !self.encrypt_server {
             return false;
         }
         // pastes without a verifier: the password must open what they hold
         if !self.content.is_empty() {
-            return decrypt(&self.content, password).is_ok();
+            return decrypt_text(&self.content, password).is_ok();
         }
         self.files().next().is_some_and(|file| {
-            File::open(self.encrypted_file_path(file.name()))
-                .is_ok_and(|encrypted| decrypt_file(password, &encrypted).is_ok())
+            fs::read(self.encrypted_file_path(file.name()))
+                .is_ok_and(|encrypted| decrypt_bytes(&encrypted, password).is_ok())
         })
     }
 

@@ -25,6 +25,7 @@ pub mod pasta;
 pub mod util {
     pub mod animalnumbers;
     pub mod auth;
+    pub mod crypto;
     pub mod db;
     pub mod db_json;
     #[cfg(feature = "default")]
@@ -66,6 +67,14 @@ impl AppState {
     /// take every later request down with it, so poisoning is ignored.
     pub fn lock_pastas(&self) -> MutexGuard<'_, Vec<Pasta>> {
         self.pastas.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether `password` fits the paste `id`, checked without holding the list.
+    /// Deriving the key takes long; handlers call this first, so that their own
+    /// check under the lock finds the key already derived.
+    pub fn check_password_unlocked(&self, id: Option<u64>, password: &str) -> bool {
+        let pasta = self.lock_pastas().iter().find(|p| Some(p.id) == id).cloned();
+        pasta.is_some_and(|pasta| pasta.verify_password(password))
     }
 }
 

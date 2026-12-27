@@ -70,6 +70,7 @@ pub async fn post_remove(
 
     // read the whole request first: a slow client must not hold the paste lock
     let password = auth::password_from_multipart(payload).await?;
+    data.check_password_unlocked(id, &password);
 
     let mut pastas = data.lock_pastas();
 

@@ -1,12 +1,15 @@
-use std::fs::File;
+use std::fs;
 use std::path::PathBuf;
 
 use crate::args::ARGS;
+use crate::pasta::slug_to_id;
 use crate::util::auth;
-use crate::util::misc::{decrypt_file, remove_expired};
+use crate::util::crypto::decrypt_bytes;
+use crate::util::misc::remove_expired;
 use crate::util::view_grants::FileSource;
 use crate::AppState;
 use actix_multipart::Multipart;
+use actix_web::error::ErrorInternalServerError;
 use actix_web::http::header;
 use actix_web::{get, post, web, Error, HttpRequest, HttpResponse};
 
@@ -22,6 +25,8 @@ pub async fn post_secure_file(
 ) -> Result<HttpResponse, Error> {
     // read the whole request first: a slow client must not hold the paste lock
     let password = auth::password_from_multipart(payload).await?;
+
+    data.check_password_unlocked(slug_to_id(&id), &password);
 
     // get access to the pasta collection
     let mut pastas = data.lock_pastas();
@@ -49,13 +54,14 @@ pub async fn post_secure_file(
     else {
         return Ok(HttpResponse::NotFound().finish());
     };
-    let Ok(file) = File::open(pasta.encrypted_file_path(&filename)) else {
+    let Ok(encrypted_data) = fs::read(pasta.encrypted_file_path(&filename)) else {
         return Ok(HttpResponse::NotFound().finish());
     };
 
     // Not compatible with NamedFile from actix_files (it needs a File
     // to work therefore secure files do not support streaming
-    let decrypted_data: Vec<u8> = decrypt_file(&password, &file)?;
+    let decrypted_data =
+        decrypt_bytes(&encrypted_data, &password).map_err(ErrorInternalServerError)?;
     source.count_read(&mut pastas);
 
     // Set the content type based on the file extension
