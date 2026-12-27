@@ -74,25 +74,17 @@ pub async fn post_secure_file(
              }
         }
 
-        if let Some(filename) = target_filename {
-            // Try new naming scheme {filename}.enc first, then fallback to data.enc (legacy/primary)
-            let mut enc_path = format!(
-                "{}/attachments/{}/{}.enc",
-                ARGS.data_dir,
-                pastas[index].id_as_animals(),
-                filename
-            );
-            
-            if !std::path::Path::new(&enc_path).exists() {
-                 // Fallback for legacy primary file
-                 enc_path = format!(
-                    "{}/attachments/{}/data.enc",
-                    ARGS.data_dir,
-                    pastas[index].id_as_animals()
-                );
-            }
+        if !pastas[index].verify_password(&password) {
+            return Ok(HttpResponse::Found()
+                .append_header((
+                    "Location",
+                    format!("{}/auth_file/{}/incorrect", ARGS.public_path_as_str(), pastas[index].id_as_animals()),
+                ))
+                .finish());
+        }
 
-            if let Ok(file) = File::open(&enc_path) {
+        if let Some(filename) = target_filename {
+            if let Ok(file) = File::open(pastas[index].encrypted_file_path(filename)) {
                 // Not compatible with NamedFile from actix_files (it needs a File
                 // to work therefore secure files do not support streaming
                 let decrypted_data: Vec<u8> = decrypt_file(&password, &file)?;

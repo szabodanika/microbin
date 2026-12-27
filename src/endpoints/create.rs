@@ -329,7 +329,9 @@ pub async fn create(
 
     let id = new_pasta.id;
 
-    if plain_key != *"" && new_pasta.readonly {
+    // secret pastes use this field for the browser's encrypted key
+    let server_password = new_pasta.encrypt_server && !new_pasta.encrypt_client;
+    if plain_key != *"" && (new_pasta.readonly || server_password) {
         new_pasta.encrypted_key = Some(encrypt(id.to_string().as_str(), &plain_key));
     }
 

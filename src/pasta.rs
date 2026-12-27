@@ -3,12 +3,14 @@ use chrono::{Datelike, Local, TimeZone, Timelike};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::fs::File;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::args::ARGS;
 use crate::util::animalnumbers::to_animal_names;
 use crate::util::hashids::to_hashids;
+use crate::util::misc::{decrypt, decrypt_file};
 use crate::util::syntaxhighlighter::html_highlight;
 
 #[derive(Serialize, Deserialize, PartialEq, Debug, Eq, Clone)]
@@ -103,6 +105,48 @@ impl Pasta {
 
     pub fn has_file(&self) -> bool {
         self.file.is_some()
+    }
+
+    /// The primary file followed by the other attachments.
+    pub fn files(&self) -> impl Iterator<Item = &PastaFile> {
+        self.file.iter().chain(self.attachments.iter().flatten())
+    }
+
+    /// Where the server-encrypted copy of an attached file is stored. Old
+    /// uploads kept their only file as `data.enc`.
+    pub fn encrypted_file_path(&self, file_name: &str) -> String {
+        let directory = format!("{}/attachments/{}", ARGS.data_dir, self.id_as_animals());
+        let path = format!("{directory}/{file_name}.enc");
+        if Path::new(&path).exists() {
+            path
+        } else {
+            format!("{directory}/data.enc")
+        }
+    }
+
+    /// Whether `password` may view or change this paste. An empty password never
+    /// matches, and neither does a paste that was not protected with one.
+    pub fn verify_password(&self, password: &str) -> bool {
+        if password.is_empty() {
+            return false;
+        }
+        // Read-only and private pastes keep their id, encrypted with the password.
+        // For secret pastes this field holds the browser's encrypted key instead.
+        let verifier = self.encrypted_key.as_deref().filter(|key| !key.is_empty());
+        if let (false, Some(verifier)) = (self.encrypt_client, verifier) {
+            return decrypt(verifier, password).is_ok_and(|id| id == self.id.to_string());
+        }
+        if self.readonly || !self.encrypt_server {
+            return false;
+        }
+        // pastes without a verifier: the password must open what they hold
+        if !self.content.is_empty() {
+            return decrypt(&self.content, password).is_ok();
+        }
+        self.files().next().is_some_and(|file| {
+            File::open(self.encrypted_file_path(file.name()))
+                .is_ok_and(|encrypted| decrypt_file(password, &encrypted).is_ok())
+        })
     }
 
     pub fn total_size_as_string(&self) -> String {

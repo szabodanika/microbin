@@ -20,6 +20,18 @@ const HOST: &str = "127.0.0.1";
 const BOUNDARY: &str = "microbin-test-boundary";
 const START_TIMEOUT: Duration = Duration::from_secs(20);
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+const DATABASE_FILE: &str = "database.sqlite";
+const ATTACHMENTS_DIR: &str = "attachments";
+pub const STATUS_OK: u16 = 200;
+pub const STATUS_FOUND: u16 = 302;
+
+/// A persisted database row, reduced to what the security tests inspect.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredPasta {
+    pub id: u64,
+    pub content: String,
+    pub read_count: u64,
+}
 
 pub struct Server {
     child: Child,
@@ -168,6 +180,51 @@ impl Server {
             .is_ok_and(|r| r.status().is_success())
     }
 
+    /// The rows as persisted in the SQLite database, oldest first.
+    pub fn stored_pastas(&self) -> Vec<StoredPasta> {
+        let db =
+            rusqlite::Connection::open(self.data_dir().join(DATABASE_FILE)).expect("open database");
+        let mut query = db
+            .prepare("SELECT id, content, read_count FROM pasta ORDER BY id")
+            .expect("prepare select");
+        let rows = query
+            .query_map([], |row| {
+                Ok(StoredPasta {
+                    id: row.get(0)?,
+                    content: row.get(1)?,
+                    read_count: row.get(2)?,
+                })
+            })
+            .expect("select pastas");
+        rows.map(|row| row.expect("pasta row")).collect()
+    }
+
+    /// Path of an attachment on disk, as the server stores it.
+    pub fn attachment_path(&self, slug: &str, filename: &str) -> PathBuf {
+        self.data_dir()
+            .join(ATTACHMENTS_DIR)
+            .join(slug)
+            .join(filename)
+    }
+
+    /// Every stored attachment with its bytes, to detect removal or replacement.
+    pub fn attachments(&self) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut files = Vec::new();
+        let root = self.data_dir().join(ATTACHMENTS_DIR);
+        for dir in std::fs::read_dir(root).into_iter().flatten().flatten() {
+            for file in std::fs::read_dir(dir.path())
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                let bytes = std::fs::read(file.path()).expect("read attachment");
+                files.push((file.path(), bytes));
+            }
+        }
+        files.sort();
+        files
+    }
+
     /// Uploads a paste and returns its slug.
     pub fn create(&self, form: &Form) -> String {
         let reply = self.post("/upload", form);
@@ -249,6 +306,27 @@ pub struct Form {
 impl Form {
     pub fn new() -> Form {
         Form::default()
+    }
+
+    /// A "private" (server-side encrypted) upload, as the web form sends it.
+    pub fn private(password: &str) -> Form {
+        Form::new()
+            .text("privacy", "private")
+            .text("plain_key", password)
+    }
+
+    /// A "secret" upload: the browser encrypts with `random_key`, which is also
+    /// what it later sends as the password.
+    pub fn secret(random_key: &str) -> Form {
+        Form::new()
+            .text("privacy", "secret")
+            .text("random_key", random_key)
+            .text("encrypted_random_key", "00112233445566778899aabbccddeeff")
+    }
+
+    /// The form of every password prompt.
+    pub fn password(password: &str) -> Form {
+        Form::new().text("password", password)
     }
 
     pub fn text(self, name: &str, value: &str) -> Form {

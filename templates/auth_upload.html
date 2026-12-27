@@ -92,12 +92,6 @@
       return false;
     }
 
-    let key = decryptWithPassword(passwordField.value, "{{ encrypted_key }}");
-
-    if (key) {
-      passwordHiddenField.value = key;
-    }
-
   };
 
 </script>

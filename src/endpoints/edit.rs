@@ -159,30 +159,17 @@ pub async fn post_edit_private(
         }
     }
 
-    if found && !pastas[index].encrypt_client {
+    if found && is_server_editable(&pastas[index]) {
+        if !pastas[index].verify_password(&password) {
+            return Ok(incorrect_private_password(&pastas[index]));
+        }
         let original_content = pastas[index].content.to_owned();
 
         // decrypt content temporarily
-        if password != "" {
-            let res = decrypt(&original_content, &password);
-            if res.is_ok() {
-                pastas[index]
-                    .content
-                    .replace_range(.., res.unwrap().as_str());
-                // save pasta in database
-                update(Some(&pastas), Some(&pastas[index]));
-            } else {
-                return Ok(HttpResponse::Found()
-                    .append_header((
-                        "Location",
-                        format!(
-                            "{}/auth_edit_private/{}/incorrect",
-                            ARGS.public_path_as_str(),
-                            pastas[index].id_as_animals()
-                        ),
-                    ))
-                    .finish());
-            }
+        if let Ok(content) = decrypt(&original_content, &password) {
+            pastas[index].content = content;
+            // save pasta in database
+            update(Some(&pastas), Some(&pastas[index]));
         }
 
         // serve pasta in template
@@ -258,42 +245,15 @@ pub async fn post_submit_edit_private(
         }
     }
 
-    if found && pastas[index].editable && !pastas[index].encrypt_client {
-        if pastas[index].readonly {
-            let res = decrypt(pastas[index].encrypted_key.as_ref().unwrap(), &password);
-            if res.is_ok() {
-                pastas[index]
-                    .content
-                    .replace_range(.., &encrypt(&new_content, &password));
-            } else {
-                return Ok(HttpResponse::Found()
-                    .append_header((
-                        "Location",
-                        format!("{}/edit/{}/incorrect", ARGS.public_path_as_str(), pastas[index].id_as_animals()),
-                    ))
-                    .finish());
-            }
-        } else if pastas[index].private {
-            let res = decrypt(&pastas[index].content, &password);
-            if res.is_ok() {
-                pastas[index]
-                    .content
-                    .replace_range(.., &encrypt(&new_content, &password));
-                // save pasta in database
-                update(Some(&pastas), Some(&pastas[index]));
-            } else {
-                return Ok(HttpResponse::Found()
-                    .append_header((
-                        "Location",
-                        format!(
-                            "{}/auth_edit_private/{}/incorrect",
-                            ARGS.public_path_as_str(),
-                            pastas[index].id_as_animals()
-                        ),
-                    ))
-                    .finish());
-            }
+    if found && is_server_editable(&pastas[index]) {
+        if !pastas[index].verify_password(&password) {
+            return Ok(incorrect_private_password(&pastas[index]));
         }
+        pastas[index].content = encrypt(&new_content, &password);
+        // keeps the paste openable when it has no content left
+        pastas[index].encrypted_key = Some(encrypt(&pastas[index].id.to_string(), &password));
+        // save pasta in database
+        update(Some(&pastas), Some(&pastas[index]));
 
         return Ok(HttpResponse::Found()
             .append_header((
@@ -344,55 +304,54 @@ pub async fn post_edit(
 
     remove_expired(&mut pastas);
 
-    for (i, pasta) in pastas.iter().enumerate() {
-        if pasta.id == id {
-            if pasta.editable && !pasta.encrypt_client {
-                if pastas[i].readonly || pastas[i].encrypt_server {
-                    if password != "" {
-                        let res = decrypt(pastas[i].encrypted_key.as_ref().unwrap(), &password);
-                        if res.is_ok() {
-                            pastas[i].content.replace_range(.., &new_content);
-                            // save pasta in database
-                            update(Some(&pastas), Some(&pastas[i]));
-                        } else {
-                            return Ok(HttpResponse::Found()
-                                .append_header((
-                                    "Location",
-                                    format!("{}/edit/{}/incorrect", ARGS.public_path_as_str(), pasta.id_as_animals()),
-                                ))
-                                .finish());
-                        }
-                    } else {
-                        return Ok(HttpResponse::Found()
-                            .append_header((
-                                "Location",
-                                format!("{}/edit/{}/incorrect", ARGS.public_path_as_str(), pasta.id_as_animals()),
-                            ))
-                            .finish());
-                    }
-                } else {
-                    pastas[i].content.replace_range(.., &new_content);
-                    // save pasta in database
-                    update(Some(&pastas), Some(&pastas[i]));
-                }
-
-                return Ok(HttpResponse::Found()
-                    .append_header((
-                        "Location",
-                        format!(
-                            "{}/upload/{}",
-                            ARGS.public_path_as_str(),
-                            pastas[i].id_as_animals()
-                        ),
-                    ))
-                    .finish());
-            } else {
-                break;
-            }
+    let editable = pastas
+        .iter()
+        .position(|pasta| pasta.id == id && pasta.editable && !pasta.encrypt_client);
+    if let Some(i) = editable {
+        if (pastas[i].readonly || pastas[i].encrypt_server) && !pastas[i].verify_password(&password)
+        {
+            return Ok(HttpResponse::Found()
+                .append_header((
+                    "Location",
+                    format!("{}/edit/{}/incorrect", ARGS.public_path_as_str(), pastas[i].id_as_animals()),
+                ))
+                .finish());
         }
+        pastas[i].content = if pastas[i].encrypt_server {
+            encrypt(&new_content, &password)
+        } else {
+            new_content
+        };
+        // save pasta in database
+        update(Some(&pastas), Some(&pastas[i]));
+
+        return Ok(HttpResponse::Found()
+            .append_header((
+                "Location",
+                format!("{}/upload/{}", ARGS.public_path_as_str(), pastas[i].id_as_animals()),
+            ))
+            .finish());
     }
 
     Ok(HttpResponse::Ok()
         .content_type("text/html; charset=utf-8")
         .body(ErrorTemplate { args: &ARGS }.render().unwrap()))
+}
+
+/// Server-encrypted pastes whose owner can change them with their password.
+fn is_server_editable(pasta: &Pasta) -> bool {
+    pasta.editable && pasta.encrypt_server && !pasta.encrypt_client
+}
+
+fn incorrect_private_password(pasta: &Pasta) -> HttpResponse {
+    HttpResponse::Found()
+        .append_header((
+            "Location",
+            format!(
+                "{}/auth_edit_private/{}/incorrect",
+                ARGS.public_path_as_str(),
+                pasta.id_as_animals()
+            ),
+        ))
+        .finish()
 }
