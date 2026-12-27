@@ -8,6 +8,7 @@ use crate::endpoints::{
 use crate::pasta::Pasta;
 use crate::util::db::read_all;
 use crate::util::telemetry::start_telemetry_thread;
+use actix_web::http::header;
 use actix_web::middleware::Condition;
 use actix_web::{middleware, web, App, HttpServer};
 use actix_web_httpauth::middleware::HttpAuthentication;
@@ -135,6 +136,8 @@ async fn main() -> std::io::Result<()> {
         App::new()
             .app_data(data.clone())
             .wrap(middleware::NormalizePath::trim())
+            // browsers must not guess an upload into something that runs
+            .wrap(middleware::DefaultHeaders::new().add((header::X_CONTENT_TYPE_OPTIONS, "nosniff")))
             .wrap(
                 middleware::Logger::new(r#"%{r}a "%r" %s %b "%{Referer}i" "%{User-Agent}i" %T"#)
             // `%{r}a` is actix's built‑in "real ip" token, which uses

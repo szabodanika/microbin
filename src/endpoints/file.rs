@@ -95,6 +95,12 @@ pub async fn get_file(
         return Ok(HttpResponse::NotFound().finish());
     };
     let filename = pasta_file.name().to_string();
+    let preview = query.get("preview").is_some_and(|value| value == "true");
+    let disposition = if preview && pasta_file.safe_to_show_inline() {
+        header::DispositionType::Inline
+    } else {
+        header::DispositionType::Attachment
+    };
 
     if pasta.encrypt_server {
         return Ok(HttpResponse::Found()
@@ -117,12 +123,6 @@ pub async fn get_file(
     // file path
     let file_reponse = actix_files::NamedFile::open(file_path)?;
     source.count_read(&mut pastas);
-
-    let disposition = if query.get("preview").map(|s| s == "true").unwrap_or(false) {
-        header::DispositionType::Inline
-    } else {
-        header::DispositionType::Attachment
-    };
 
     let file_reponse = file_reponse.set_content_disposition(header::ContentDisposition {
         disposition,
