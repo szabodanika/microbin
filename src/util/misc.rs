@@ -97,6 +97,17 @@ pub fn text_pasta_type(content: &str) -> &'static str {
     }
 }
 
+/// Schemes the shortener redirects to. Others, such as `javascript:` or
+/// `data:`, would act in the visitor's browser instead of opening a website.
+const WEB_SCHEMES: [&str; 2] = ["http://", "https://"];
+
+pub fn is_web_url(url: &str) -> bool {
+    WEB_SCHEMES.iter().any(|scheme| {
+        url.get(..scheme.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    })
+}
+
 fn is_valid_url(url: &str) -> bool {
     let finder = LinkFinder::new();
     let spans: Vec<_> = finder.spans(url).collect();

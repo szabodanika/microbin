@@ -3,7 +3,7 @@ use crate::endpoints::errors::ErrorTemplate;
 use crate::pasta::{slug_to_id, Pasta};
 use crate::util::auth;
 use crate::util::db::update;
-use crate::util::misc::{remove_expired, unix_now};
+use crate::util::misc::{is_web_url, remove_expired, unix_now};
 use crate::util::view_grants::{self, Purpose};
 use crate::AppState;
 use actix_multipart::Multipart;
@@ -202,7 +202,7 @@ fn urlresponse(data: web::Data<AppState>, id: web::Path<String>) -> HttpResponse
         update(Some(&pastas), Some(&pastas[index]));
 
         // send redirect if it's a url pasta
-        if pastas[index].pasta_type == "url" {
+        if pastas[index].pasta_type == "url" && is_web_url(&pastas[index].content) {
             let response = HttpResponse::Found()
                 .append_header(("Location", String::from(&pastas[index].content)))
                 .finish();
