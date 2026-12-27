@@ -70,6 +70,8 @@ function currentSecret(key, serverPassword, kdfParams) {
     };
 }
 
+const WRONG_KEY_MESSAGE = "Could not decrypt: wrong key, or the upload is damaged.";
+
 const INSECURE_CONTEXT_MESSAGE =
     "Secret uploads need HTTPS (or localhost): this browser cannot encrypt on an insecure page.";
 

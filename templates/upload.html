@@ -322,7 +322,6 @@ pasta.file_embeddable() && !pasta.encrypt_client && !pasta.attachments.is_some()
   const passwordField = document.getElementById("password-field");
   const downloadButton = document.getElementById('download-button');
   const encryptedContent = contentElement ? content : "";
-  const WRONG_KEY_MESSAGE = "Could not decrypt: wrong key, or the upload is damaged.";
 
   /** The keys for this upload, or null after telling the user why not. */
   async function unlock() {

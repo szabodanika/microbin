@@ -44,8 +44,9 @@
     try {
       passwordHiddenField.value = (await openSecret(passwordField.value, form.dataset.encryptedKey)).serverPassword;
     } catch {
-      // an older upload tells a wrong password here; the server answers "incorrect"
-      passwordHiddenField.value = "";
+      // only an older upload can tell a wrong password before asking the server
+      alert(WRONG_KEY_MESSAGE);
+      return;
     }
     form.submit();
   };
