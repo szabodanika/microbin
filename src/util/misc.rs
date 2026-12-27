@@ -21,6 +21,9 @@ pub fn remove_expired(pastas: &mut Vec<Pasta>) {
         }
     } as i64;
 
+    // the JSON database is rewritten from the list, so rows are deleted afterwards
+    let mut removed_ids = Vec::new();
+
     pastas.retain(|p| {
         // keep if:
         //  expiration is `never` or not reached
@@ -35,8 +38,7 @@ pub fn remove_expired(pastas: &mut Vec<Pasta>) {
             // keep
             true
         } else {
-            // remove from database
-            delete(None, Some(p.id));
+            removed_ids.push(p.id);
 
             // remove the file itself
             if let Some(file) = &p.file {
@@ -65,6 +67,10 @@ pub fn remove_expired(pastas: &mut Vec<Pasta>) {
             false
         }
     });
+
+    for id in removed_ids {
+        delete(Some(pastas), Some(id));
+    }
 
     // Find and remove and attachment folders that 
     // don't actually have an upload in the database pointing

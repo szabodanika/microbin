@@ -7,7 +7,8 @@
 #![allow(dead_code)]
 
 use std::fs::File;
-use std::net::TcpListener;
+use std::io::Read;
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -20,6 +21,7 @@ const HOST: &str = "127.0.0.1";
 const BOUNDARY: &str = "microbin-test-boundary";
 const START_TIMEOUT: Duration = Duration::from_secs(20);
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
 const DATABASE_FILE: &str = "database.sqlite";
 const ATTACHMENTS_DIR: &str = "attachments";
 pub const STATUS_OK: u16 = 200;
@@ -91,7 +93,7 @@ impl Server {
 
     fn wait_until_ready(&self) {
         let start = Instant::now();
-        while std::net::TcpStream::connect((HOST, self.port)).is_err() {
+        while TcpStream::connect((HOST, self.port)).is_err() {
             assert!(
                 start.elapsed() < START_TIMEOUT,
                 "server did not start:\n{}",
@@ -137,10 +139,7 @@ impl Server {
         let mut request = self
             .client
             .post(format!("{}{path}", self.url))
-            .header(
-                "Content-Type",
-                format!("multipart/form-data; boundary={BOUNDARY}"),
-            )
+            .header("Content-Type", multipart_content_type())
             .body(form.body());
         for (name, value) in headers {
             request = request.header(*name, *value);
@@ -148,11 +147,42 @@ impl Server {
         self.send(request)
     }
 
+    /// Like `get`, but a dropped connection is returned instead of panicking.
+    pub fn try_get(&self, path: &str) -> Result<Reply, String> {
+        self.try_send(self.client.get(format!("{}{path}", self.url)))
+    }
+
+    /// Like `post`, but a dropped connection is returned instead of panicking.
+    pub fn try_post(&self, path: &str, form: &Form) -> Result<Reply, String> {
+        self.try_send(
+            self.client
+                .post(format!("{}{path}", self.url))
+                .header("Content-Type", multipart_content_type())
+                .body(form.body()),
+        )
+    }
+
+    /// A plain TCP connection for requests that must be sent byte by byte.
+    pub fn connect(&self) -> TcpStream {
+        let stream = TcpStream::connect((HOST, self.port)).expect("connect");
+        stream
+            .set_read_timeout(Some(REQUEST_TIMEOUT))
+            .expect("read timeout");
+        stream
+            .set_write_timeout(Some(REQUEST_TIMEOUT))
+            .expect("write timeout");
+        stream
+    }
+
     fn send(&self, request: RequestBuilder) -> Reply {
-        let response = match request.send() {
-            Ok(response) => response,
+        match self.try_send(request) {
+            Ok(reply) => reply,
             Err(error) => panic!("request failed: {error}\nserver log:\n{}", self.log()),
-        };
+        }
+    }
+
+    fn try_send(&self, request: RequestBuilder) -> Result<Reply, String> {
+        let response = request.send().map_err(|error| format!("{error:?}"))?;
         let status = response.status().as_u16();
         let headers = response
             .headers()
@@ -164,12 +194,15 @@ impl Server {
                 )
             })
             .collect();
-        let body = response.bytes().expect("response body").to_vec();
-        Reply {
+        let body = response
+            .bytes()
+            .map_err(|error| format!("{error:?}"))?
+            .to_vec();
+        Ok(Reply {
             status,
             headers,
             body,
-        }
+        })
     }
 
     /// True if the server still answers a normal request.
@@ -272,6 +305,54 @@ fn spawn(dir: &tempfile::TempDir, port: u16, env: &[(String, String)]) -> Child 
         .stderr(Stdio::from(log))
         .spawn()
         .expect("start microbin")
+}
+
+fn multipart_content_type() -> String {
+    format!("multipart/form-data; boundary={BOUNDARY}")
+}
+
+/// Request line and headers of a multipart POST, for use with `Server::connect`.
+pub fn multipart_head(path: &str, content_length: usize) -> String {
+    format!(
+        "POST {path} HTTP/1.1\r\nHost: {HOST}\r\nContent-Type: {}\r\nContent-Length: {content_length}\r\n\r\n",
+        multipart_content_type()
+    )
+}
+
+/// Reads exactly one response (head plus `Content-Length` bytes) off a connection,
+/// leaving the connection usable for the next request.
+pub fn read_response(stream: &mut TcpStream) -> Result<Reply, String> {
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        match stream.read(&mut byte) {
+            Ok(0) => return Err(format!("connection closed after {} bytes", head.len())),
+            Ok(_) => head.push(byte[0]),
+            Err(error) => return Err(format!("no response: {error}")),
+        }
+    }
+    let head = String::from_utf8_lossy(&head).into_owned();
+    let mut lines = head.lines();
+    let status = lines
+        .next()
+        .and_then(|line| line.split(' ').nth(1))
+        .and_then(|code| code.parse().ok())
+        .ok_or_else(|| format!("bad status line in {head:?}"))?;
+    let headers = lines
+        .filter_map(|line| line.split_once(": "))
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    let mut reply = Reply {
+        status,
+        headers,
+        body: Vec::new(),
+    };
+    let length = reply.header("content-length").parse().unwrap_or(0);
+    reply.body = vec![0; length];
+    stream
+        .read_exact(&mut reply.body)
+        .map_err(|error| format!("truncated body: {error}"))?;
+    Ok(reply)
 }
 
 pub struct Reply {
