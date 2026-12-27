@@ -7,6 +7,7 @@ use crate::endpoints::{
 };
 use crate::pasta::Pasta;
 use crate::util::db::read_all;
+use crate::util::rate_limit::limit_password_guesses;
 use crate::util::telemetry::start_telemetry_thread;
 use actix_web::http::header;
 use actix_web::middleware::Condition;
@@ -33,6 +34,7 @@ pub mod util {
     pub mod hashids;
     pub mod misc;
     pub mod multipart;
+    pub mod rate_limit;
     pub mod syntaxhighlighter;
     pub mod telemetry;
     pub mod uploads;
@@ -150,6 +152,8 @@ async fn main() -> std::io::Result<()> {
     HttpServer::new(move || {
         App::new()
             .app_data(data.clone())
+            // inside NormalizePath, so that it sees the path as routed
+            .wrap(middleware::from_fn(limit_password_guesses))
             .wrap(middleware::NormalizePath::trim())
             // browsers must not guess an upload into something that runs
             .wrap(middleware::DefaultHeaders::new().add((header::X_CONTENT_TYPE_OPTIONS, "nosniff")))
