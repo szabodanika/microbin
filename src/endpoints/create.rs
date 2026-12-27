@@ -1,8 +1,8 @@
 use crate::pasta::{id_to_slug, Pasta, PastaFile};
 use crate::util::db::insert;
 use crate::util::multipart::text_field;
-use crate::util::uploads::UploadInProgress;
-use crate::util::view_grants::{self, Purpose};
+use crate::util::uploads::{is_in_progress, UploadInProgress};
+use crate::util::view_grants::{self, is_being_viewed, Purpose};
 use crate::util::misc::{encrypt, encrypt_file, text_pasta_type};
 use crate::args::{Args, ARGS};
 use crate::AppState;
@@ -108,6 +108,25 @@ pub fn is_valid_expiration(expiration: &str, max_expiry: &str) -> bool {
     current_index <= max_index
 }
 
+/// Random bits of a paste id: too many to enumerate, yet at most seven animal
+/// names. Older, shorter ids keep working.
+const ID_BITS: u32 = 40;
+
+/// Picks an id nobody uses and claims it for this upload. The paste list must
+/// stay locked until the claim is made, so two uploads cannot get the same id.
+fn claim_new_id(pastas: &[Pasta]) -> (u64, UploadInProgress) {
+    loop {
+        let id = rand::thread_rng().gen_range(0..1u64 << ID_BITS);
+        let slug = id_to_slug(id);
+        let taken = pastas.iter().any(|pasta| pasta.id == id)
+            || is_in_progress(&slug)
+            || is_being_viewed(&slug);
+        if !taken {
+            return (id, UploadInProgress::start(slug));
+        }
+    }
+}
+
 pub async fn create(
     data: web::Data<AppState>,
     mut payload: Multipart,
@@ -120,8 +139,12 @@ pub async fn create(
         }
     } as i64;
 
+    // the claim is held until the paste is stored, so that no other upload takes
+    // the id and the sweep keeps its attachments
+    let (id, _upload) = claim_new_id(&data.lock_pastas());
+
     let mut new_pasta = Pasta {
-        id: rand::thread_rng().gen::<u16>() as u64,
+        id,
         content: String::from(""),
         file: None,
         extension: String::from(""),
@@ -139,9 +162,6 @@ pub async fn create(
         expiration: expiration_to_timestamp(&ARGS.default_expiry, timenow),
         attachments: None,
     };
-
-    // held until the paste is stored, so the sweep keeps its attachments
-    let _upload = UploadInProgress::start(new_pasta.id_as_animals());
 
     let mut random_key: String = String::from("");
     let mut plain_key: String = String::from("");
@@ -291,8 +311,6 @@ pub async fn create(
                 .finish());
         }
     }
-
-    let id = new_pasta.id;
 
     // secret pastes use this field for the browser's encrypted key
     let server_password = new_pasta.encrypt_server && !new_pasta.encrypt_client;
