@@ -143,6 +143,11 @@ impl Pasta {
         id_to_slug(self.id)
     }
 
+    /// Whether the next read uses up a burn-after paste.
+    pub fn is_on_last_read(&self) -> bool {
+        self.burn_after_reads > 0 && self.read_count + 1 >= self.burn_after_reads
+    }
+
     pub fn has_file(&self) -> bool {
         self.file.is_some()
     }

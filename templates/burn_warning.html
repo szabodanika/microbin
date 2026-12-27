@@ -1,0 +1,36 @@
+{% include "header.html" %}
+
+<!-- posts back to the same address, which shows the paste and counts the read -->
+<form id="burn-warning" method="POST" enctype="multipart/form-data">
+  <p>This will be deleted once you view it.</p>
+  <input type="hidden" name="password" value="">
+  <button>Show content</button>
+</form>
+
+{% include "footer.html" %} {% if !args.pure_html %}
+<style>
+  #burn-warning {
+    background: var(--background);
+    border-radius: 6px;
+    min-height: 220px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 1rem;
+    text-align: center;
+    padding: 1rem;
+    margin-bottom: 2rem;
+  }
+
+  #burn-warning p {
+    margin: 0;
+  }
+
+  #burn-warning button {
+    background-color: #2975D2;
+    color: white;
+    margin: 0;
+  }
+</style>
+{% endif %}

@@ -97,6 +97,10 @@ pub struct Args {
     #[clap(short, long, env = "MICROBIN_DEFAULT_BURN_AFTER", default_value_t = 0)]
     pub default_burn_after: u16,
 
+    /// Ask before showing a paste that this read will delete.
+    #[clap(long, env = "MICROBIN_WARN_BEFORE_BURN", action = clap::ArgAction::Set, default_value_t = false)]
+    pub warn_before_burn: bool,
+
     #[clap(long, env = "MICROBIN_WIDE")]
     pub wide: bool,
 
@@ -243,6 +247,7 @@ impl Args {
             gc_days: self.gc_days,
             enable_burn_after: self.enable_burn_after,
             default_burn_after: self.default_burn_after,
+            warn_before_burn: self.warn_before_burn,
             wide: self.wide,
             qr: self.qr,
             eternal_pasta: self.eternal_pasta,

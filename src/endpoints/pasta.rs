@@ -19,11 +19,28 @@ struct PastaTemplate<'a> {
     args: &'a Args,
 }
 
+#[derive(Template)]
+#[template(path = "burn_warning.html")]
+struct BurnWarningTemplate<'a> {
+    args: &'a Args,
+}
+
+/// How a paste page was asked for.
+#[derive(Clone, Copy, PartialEq)]
+enum Visit {
+    /// The uploader looking at what they just saved: not a read.
+    Owner,
+    /// Someone, or some link preview bot, opening the address.
+    Link,
+    /// A form was submitted: a password, or "Show content".
+    Submitted,
+}
+
 fn pastaresponse(
     data: web::Data<AppState>,
     id: web::Path<String>,
     password: String,
-    skip_increment: bool,
+    visit: Visit,
 ) -> HttpResponse {
     let id = slug_to_id(&id);
 
@@ -61,7 +78,13 @@ fn pastaresponse(
             return incorrect_password(&pastas[index]);
         }
 
-        if !skip_increment {
+        if visit == Visit::Link && ARGS.warn_before_burn && pastas[index].is_on_last_read() {
+            return HttpResponse::Ok()
+                .content_type("text/html; charset=utf-8")
+                .body(BurnWarningTemplate { args: &ARGS }.render().unwrap());
+        }
+
+        if visit != Visit::Owner {
             // increment read count
             pastas[index].read_count += 1;
 
@@ -107,7 +130,7 @@ pub async fn postpasta(
     payload: Multipart,
 ) -> Result<HttpResponse, Error> {
     let password = auth::password_from_multipart(payload).await?;
-    Ok(pastaresponse(data, id, password, false))
+    Ok(pastaresponse(data, id, password, Visit::Submitted))
 }
 
 #[post("/p/{id}")]
@@ -117,7 +140,7 @@ pub async fn postshortpasta(
     payload: Multipart,
 ) -> Result<HttpResponse, Error> {
     let password = auth::password_from_multipart(payload).await?;
-    Ok(pastaresponse(data, id, password, false))
+    Ok(pastaresponse(data, id, password, Visit::Submitted))
 }
 
 #[get("/upload/{id}")]
@@ -127,14 +150,17 @@ pub async fn getpasta(
     req: HttpRequest,
 ) -> HttpResponse {
     // the uploader's first look at their own paste does not count as a read
-    let skip_increment = view_grants::redeem(&req, Purpose::Owner, &id).is_some();
+    let visit = match view_grants::redeem(&req, Purpose::Owner, &id) {
+        Some(_) => Visit::Owner,
+        None => Visit::Link,
+    };
 
-    pastaresponse(data, id, String::from(""), skip_increment)
+    pastaresponse(data, id, String::from(""), visit)
 }
 
 #[get("/p/{id}")]
 pub async fn getshortpasta(data: web::Data<AppState>, id: web::Path<String>) -> HttpResponse {
-    pastaresponse(data, id, String::from(""), false)
+    pastaresponse(data, id, String::from(""), Visit::Link)
 }
 
 fn urlresponse(data: web::Data<AppState>, id: web::Path<String>) -> HttpResponse {
