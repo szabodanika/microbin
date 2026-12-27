@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::Pasta;
 
 use super::db::delete;
+use super::uploads::is_in_progress;
 
 pub fn remove_expired(pastas: &mut Vec<Pasta>) {
     // get current time - this will be needed to check which pastas have expired
@@ -90,7 +91,7 @@ pub fn remove_expired(pastas: &mut Vec<Pasta>) {
                 if file_type.is_dir() {
                     if let Some(dir_name) = entry.file_name().to_str() {
                         // Found an orphaned upload folder
-                        if !valid_ids.contains(dir_name) {
+                        if !valid_ids.contains(dir_name) && !is_in_progress(dir_name) {
                             log::info!("Removing orphaned upload directory: {}", dir_name);
                             if let Err(e) = fs::remove_dir_all(entry.path()) {
                                 log::error!("Failed to remove orphaned upload {}: {}", dir_name, e);

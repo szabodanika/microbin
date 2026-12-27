@@ -1,6 +1,7 @@
 use crate::pasta::{id_to_slug, Pasta, PastaFile};
 use crate::util::db::insert;
 use crate::util::multipart::text_field;
+use crate::util::uploads::UploadInProgress;
 use crate::util::misc::{encrypt, encrypt_file, text_pasta_type};
 use crate::args::{Args, ARGS};
 use crate::AppState;
@@ -138,6 +139,9 @@ pub async fn create(
         expiration: expiration_to_timestamp(&ARGS.default_expiry, timenow),
         attachments: None,
     };
+
+    // held until the paste is stored, so the sweep keeps its attachments
+    let _upload = UploadInProgress::start(new_pasta.id_as_animals());
 
     let mut random_key: String = String::from("");
     let mut plain_key: String = String::from("");

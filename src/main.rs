@@ -33,6 +33,7 @@ pub mod util {
     pub mod multipart;
     pub mod syntaxhighlighter;
     pub mod telemetry;
+    pub mod uploads;
     pub mod version;
     pub mod http_client;
 }
