@@ -59,16 +59,17 @@ fn pastaresponse(
                 .finish();
         }
 
+        // a wrong password must not use up a read
+        if pastas[index].encrypt_server && !pastas[index].verify_password(&password) {
+            return incorrect_password(&pastas[index]);
+        }
+
         if !skip_increment {
             // increment read count
             pastas[index].read_count += 1;
 
             // save the updated read count
             update(Some(&pastas), Some(&pastas[index]));
-        }
-
-        if pastas[index].encrypt_server && !pastas[index].verify_password(&password) {
-            return incorrect_password(&pastas[index]);
         }
 
         // serve pasta in template
@@ -376,15 +377,15 @@ pub async fn postrawpasta(
                 .finish());
         }
 
+        if pastas[index].encrypt_server && !pastas[index].verify_password(&password) {
+            return Ok(incorrect_password(&pastas[index]));
+        }
+
         // increment read count
         pastas[index].read_count += 1;
 
         // save the updated read count
         update(Some(&pastas), Some(&pastas[index]));
-
-        if pastas[index].encrypt_server && !pastas[index].verify_password(&password) {
-            return Ok(incorrect_password(&pastas[index]));
-        }
 
         // get current unix time in seconds
         let timenow: i64 = match SystemTime::now().duration_since(UNIX_EPOCH) {
