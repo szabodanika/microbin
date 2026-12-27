@@ -53,7 +53,6 @@ syntect = { version = "5.2.0", default-features = false }
 webpki-roots = { version = "0.26", optional = true }
 zip = "2.4.2"
 tempfile = "3.25.0"
-bytes = "1.11.0"
 
 [dependencies.openssl]
 version = "0.10.64"

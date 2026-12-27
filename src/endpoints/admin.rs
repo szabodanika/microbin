@@ -1,6 +1,7 @@
 use crate::args::{Args, ARGS};
 use crate::pasta::Pasta;
 use crate::util::misc::remove_expired;
+use crate::util::multipart::text_field;
 use crate::util::version::{fetch_latest_version, Version, CURRENT_VERSION};
 use crate::AppState;
 use actix_multipart::Multipart;
@@ -36,13 +37,9 @@ pub async fn post_admin(
 
     while let Some(mut field) = payload.try_next().await? {
         if field.name() == Some("username") {
-            while let Some(chunk) = field.try_next().await? {
-                username.push_str(std::str::from_utf8(&chunk).unwrap().to_string().as_str());
-            }
+            username = text_field(&mut field).await?;
         } else if field.name() == Some("password") {
-            while let Some(chunk) = field.try_next().await? {
-                password.push_str(std::str::from_utf8(&chunk).unwrap().to_string().as_str());
-            }
+            password = text_field(&mut field).await?;
         }
     }
 

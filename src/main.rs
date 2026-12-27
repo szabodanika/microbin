@@ -30,6 +30,7 @@ pub mod util {
     pub mod db_sqlite;
     pub mod hashids;
     pub mod misc;
+    pub mod multipart;
     pub mod syntaxhighlighter;
     pub mod telemetry;
     pub mod version;

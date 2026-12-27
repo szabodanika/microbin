@@ -3,12 +3,11 @@ use crate::endpoints::errors::ErrorTemplate;
 use crate::pasta::slug_to_id;
 use crate::util::db::update;
 use crate::util::misc::{encrypt, remove_expired};
+use crate::util::multipart::text_field;
 use crate::{AppState, Pasta, ARGS};
 use actix_multipart::Multipart;
-use actix_web::error::ErrorBadRequest;
 use actix_web::{get, post, web, Error, HttpResponse};
 use askama::Template;
-use bytes::BytesMut;
 use futures::TryStreamExt;
 
 #[derive(Template)]
@@ -123,9 +122,7 @@ pub async fn post_edit_private(
 
     while let Some(mut field) = payload.try_next().await? {
         if field.name() == Some("password") {
-            while let Some(chunk) = field.try_next().await? {
-                password.push_str(std::str::from_utf8(&chunk).unwrap().to_string().as_str());
-            }
+            password = text_field(&mut field).await?;
         }
     }
 
@@ -180,19 +177,10 @@ pub async fn post_submit_edit_private(
 
     while let Some(mut field) = payload.try_next().await? {
         if field.name() == Some("content") {
-            let mut buf = BytesMut::new();
-            while let Some(chunk) = field.try_next().await? {
-                buf.extend_from_slice(&chunk);
-            }
-            if !buf.is_empty() {
-                new_content = String::from_utf8(buf.to_vec())
-                    .map_err(|_| ErrorBadRequest("Invalid UTF-8 in content"))?;
-            }
+            new_content = text_field(&mut field).await?;
         }
         if field.name() == Some("password") {
-            while let Some(chunk) = field.try_next().await? {
-                password = std::str::from_utf8(&chunk).unwrap().to_string();
-            }
+            password = text_field(&mut field).await?;
         }
     }
 
@@ -248,19 +236,10 @@ pub async fn post_edit(
 
     while let Some(mut field) = payload.try_next().await? {
         if field.name() == Some("content") {
-            let mut buf = BytesMut::new();
-            while let Some(chunk) = field.try_next().await? {
-                buf.extend_from_slice(&chunk);
-            }
-            if !buf.is_empty() {
-                new_content = String::from_utf8(buf.to_vec())
-                    .map_err(|_| ErrorBadRequest("Invalid UTF-8 in content"))?;
-            }
+            new_content = text_field(&mut field).await?;
         }
         if field.name() == Some("password") {
-            while let Some(chunk) = field.try_next().await? {
-                password = std::str::from_utf8(&chunk).unwrap().to_string();
-            }
+            password = text_field(&mut field).await?;
         }
     }
 

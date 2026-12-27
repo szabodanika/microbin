@@ -1,5 +1,6 @@
 use crate::pasta::{id_to_slug, Pasta, PastaFile};
 use crate::util::db::insert;
+use crate::util::multipart::text_field;
 use crate::util::misc::{encrypt, encrypt_file, text_pasta_type};
 use crate::args::{Args, ARGS};
 use crate::AppState;
@@ -8,7 +9,6 @@ use actix_web::error::ErrorBadRequest;
 use actix_web::cookie::Cookie;
 use actix_web::{get, web, Error, HttpResponse, Responder};
 use askama::Template;
-use bytes::BytesMut;
 use bytesize::ByteSize;
 use futures::TryStreamExt;
 use log::warn;
@@ -149,58 +149,30 @@ pub async fn create(
         };
         match field_name {
             "uploader_password" => {
-                while let Some(chunk) = field.try_next().await? {
-                    uploader_password
-                        .push_str(std::str::from_utf8(&chunk).unwrap().to_string().as_str());
-                }
+                uploader_password = text_field(&mut field).await?;
                 continue;
             }
             "random_key" => {
-                while let Some(chunk) = field.try_next().await? {
-                    random_key = std::str::from_utf8(&chunk).unwrap().to_string();
-                }
+                random_key = text_field(&mut field).await?;
                 continue;
             }
             "privacy" => {
-                while let Some(chunk) = field.try_next().await? {
-                    let privacy = std::str::from_utf8(&chunk).unwrap();
-                    new_pasta.private = match privacy {
-                        "public" => false,
-                        _ => true,
-                    };
-                    new_pasta.readonly = match privacy {
-                        "readonly" if ARGS.enable_readonly => true,
-                        _ => false,
-                    };
-                    new_pasta.encrypt_client = match privacy {
-                        "secret" => true,
-                        _ => false,
-                    };
-                    new_pasta.encrypt_server = match privacy {
-                        "private" => true,
-                        "secret" => true,
-                        _ => false,
-                    };
-                }
+                let privacy = text_field(&mut field).await?;
+                new_pasta.private = !matches!(privacy.as_str(), "public" | "");
+                new_pasta.readonly = privacy == "readonly" && ARGS.enable_readonly;
+                new_pasta.encrypt_client = privacy == "secret";
+                new_pasta.encrypt_server = matches!(privacy.as_str(), "private" | "secret");
             }
             "plain_key" => {
-                while let Some(chunk) = field.try_next().await? {
-                    plain_key = std::str::from_utf8(&chunk).unwrap().to_string();
-                }
+                plain_key = text_field(&mut field).await?;
                 continue;
             }
             "encrypted_random_key" => {
-                while let Some(chunk) = field.try_next().await? {
-                    new_pasta.encrypted_key =
-                        Some(std::str::from_utf8(&chunk).unwrap().to_string());
-                }
+                new_pasta.encrypted_key = Some(text_field(&mut field).await?);
                 continue;
             }
             "expiration" => {
-                let mut expiration_str = String::new();
-                while let Some(chunk) = field.try_next().await? {
-                    expiration_str = std::str::from_utf8(&chunk).unwrap().to_string();
-                }
+                let expiration_str = text_field(&mut field).await?;
 
                 if !is_valid_expiration(&expiration_str, &ARGS.max_expiry) {
                     return Err(ErrorBadRequest("Expiration exceeds maximum allowed"));
@@ -210,39 +182,30 @@ pub async fn create(
                 continue;
             }
             "burn_after" => {
-                while let Some(chunk) = field.try_next().await? {
-                    new_pasta.burn_after_reads = match std::str::from_utf8(&chunk).unwrap() {
-                        "1" => 1,
-                        "10" => 10,
-                        "100" => 100,
-                        "1000" => 1000,
-                        "10000" => 10000,
-                        "0" => 0,
-                        _ => {
-                            log::error!("{}", "Unexpected burn after value!");
-                            0
-                        }
-                    };
-                }
-
+                new_pasta.burn_after_reads = match text_field(&mut field).await?.as_str() {
+                    "1" => 1,
+                    "10" => 10,
+                    "100" => 100,
+                    "1000" => 1000,
+                    "10000" => 10000,
+                    "0" => 0,
+                    _ => {
+                        log::error!("{}", "Unexpected burn after value!");
+                        0
+                    }
+                };
                 continue;
             }
             "content" => {
-                let mut buf = BytesMut::new();
-                while let Some(chunk) = field.try_next().await? {
-                    buf.extend_from_slice(&chunk);
-                }
-                if !buf.is_empty() {
-                    new_pasta.content = String::from_utf8(buf.to_vec())
-                        .map_err(|_| ErrorBadRequest("Invalid UTF-8 in content"))?;
-                    new_pasta.pasta_type = text_pasta_type(&new_pasta.content).to_string();
+                let content = text_field(&mut field).await?;
+                if !content.is_empty() {
+                    new_pasta.pasta_type = text_pasta_type(&content).to_string();
+                    new_pasta.content = content;
                 }
                 continue;
             }
             "syntax_highlight" => {
-                while let Some(chunk) = field.try_next().await? {
-                    new_pasta.extension = std::str::from_utf8(&chunk).unwrap().to_string();
-                }
+                new_pasta.extension = text_field(&mut field).await?;
                 continue;
             }
             "file" => {
