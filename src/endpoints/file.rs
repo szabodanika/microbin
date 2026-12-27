@@ -19,6 +19,9 @@ pub async fn post_secure_file(
     payload: Multipart,
     query: web::Query<HashMap<String, String>>,
 ) -> Result<HttpResponse, Error> {
+    // read the whole request first: a slow client must not hold the paste lock
+    let password = auth::password_from_multipart(payload).await?;
+
     // get access to the pasta collection
     let mut pastas = data.lock_pastas();
 
@@ -37,8 +40,6 @@ pub async fn post_secure_file(
             break;
         }
     }
-
-    let password = auth::password_from_multipart(payload).await?;
 
     if found {
         let mut target_filename = None;

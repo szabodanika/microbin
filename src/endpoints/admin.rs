@@ -52,13 +52,6 @@ pub async fn post_admin(
             .finish());
     }
 
-    let mut pastas = data.lock_pastas();
-
-    remove_expired(&mut pastas);
-
-    // sort pastas in reverse-chronological order of creation time
-    pastas.sort_by(|a, b| b.created.cmp(&a.created));
-
     // todo status report more sophisticated
     let mut status = "OK";
     let mut message = "";
@@ -90,6 +83,14 @@ pub async fn post_admin(
     } else {
         update = None;
     }
+
+    // locked only now: nothing may be awaited while the paste lock is held
+    let mut pastas = data.lock_pastas();
+
+    remove_expired(&mut pastas);
+
+    // sort pastas in reverse-chronological order of creation time
+    pastas.sort_by(|a, b| b.created.cmp(&a.created));
 
     Ok(HttpResponse::Ok().content_type("text/html; charset=utf-8").body(
         AdminTemplate {

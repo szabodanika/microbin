@@ -68,11 +68,12 @@ pub async fn post_remove(
 ) -> Result<HttpResponse, Error> {
     let id = slug_to_id(&id);
 
+    // read the whole request first: a slow client must not hold the paste lock
+    let password = auth::password_from_multipart(payload).await?;
+
     let mut pastas = data.lock_pastas();
 
     remove_expired(&mut pastas);
-
-    let password = auth::password_from_multipart(payload).await?;
 
     for (i, pasta) in pastas.iter().enumerate() {
         if Some(pasta.id) == id {
