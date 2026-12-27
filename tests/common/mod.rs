@@ -376,6 +376,44 @@ impl Reply {
     pub fn text(&self) -> String {
         String::from_utf8_lossy(&self.body).into_owned()
     }
+
+    pub fn contains(&self, needle: &str) -> bool {
+        self.text().contains(needle)
+    }
+
+    /// The `Cookie` request header a browser would send back after this response.
+    pub fn cookies(&self) -> String {
+        self.headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie"))
+            .filter_map(|(_, v)| v.split(';').next())
+            .filter(|pair| !pair.ends_with('='))
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+}
+
+/// The words MicroBin builds its default slugs from, in digit order.
+const ANIMAL_NAMES: [&str; 64] = [
+    "ant", "eel", "mole", "sloth", "ape", "emu", "monkey", "snail", "bat", "falcon", "mouse",
+    "snake", "bear", "fish", "otter", "spider", "bee", "fly", "parrot", "squid", "bird", "fox",
+    "panda", "swan", "bison", "frog", "pig", "tiger", "camel", "gecko", "pigeon", "toad", "cat",
+    "goat", "pony", "turkey", "cobra", "goose", "pug", "turtle", "crow", "hawk", "rabbit", "viper",
+    "deer", "horse", "rat", "wasp", "dog", "jaguar", "raven", "whale", "dove", "koala", "seal",
+    "wolf", "duck", "lion", "shark", "worm", "eagle", "lizard", "sheep", "zebra",
+];
+
+/// Decodes an animal-name slug into the numeric paste id.
+pub fn slug_to_id(slug: &str) -> u64 {
+    slug.split('-').fold(0u64, |id, word| {
+        let digit = ANIMAL_NAMES
+            .iter()
+            .position(|&name| name == word)
+            .unwrap_or_else(|| panic!("slug {slug:?} has a non-animal word {word:?}"));
+        id.checked_mul(ANIMAL_NAMES.len() as u64)
+            .and_then(|id| id.checked_add(digit as u64))
+            .unwrap_or_else(|| panic!("slug {slug:?} does not fit in 64 bits"))
+    })
 }
 
 /// A multipart body written by hand so attacks control every byte of names and values.

@@ -3,7 +3,8 @@ use crate::endpoints::errors::ErrorTemplate;
 use crate::pasta::{slug_to_id, Pasta};
 use crate::util::auth;
 use crate::util::db::update;
-use crate::util::misc::remove_expired;
+use crate::util::misc::{remove_expired, unix_now};
+use crate::util::view_grants::{self, Purpose};
 use crate::AppState;
 use actix_multipart::Multipart;
 use actix_web::{get, post, web, Error, HttpRequest, HttpResponse};
@@ -67,7 +68,13 @@ fn pastaresponse(
         }
 
         // serve pasta in template
-        let response = HttpResponse::Ok().content_type("text/html; charset=utf-8").body(
+        let mut response = HttpResponse::Ok();
+        response.content_type("text/html; charset=utf-8");
+        // the files this page links to belong to the read just counted
+        if pastas[index].burn_after_reads > 0 && pastas[index].has_file() {
+            response.cookie(view_grants::issue(Purpose::Viewer, &pastas[index]));
+        }
+        let response = response.body(
             PastaTemplate {
                 pasta: &pastas[index].readable(&password),
                 args: &ARGS,
@@ -76,17 +83,8 @@ fn pastaresponse(
             .unwrap(),
         );
 
-        // get current unix time in seconds
-        let timenow: i64 = match SystemTime::now().duration_since(UNIX_EPOCH) {
-            Ok(n) => n.as_secs(),
-            Err(_) => {
-                log::error!("SystemTime before UNIX EPOCH!");
-                0
-            }
-        } as i64;
-
         // update last read time
-        pastas[index].last_read = timenow;
+        pastas[index].last_read = unix_now();
 
         // save the updated read count
         update(Some(&pastas), Some(&pastas[index]));
@@ -126,39 +124,10 @@ pub async fn getpasta(
     id: web::Path<String>,
     req: HttpRequest,
 ) -> HttpResponse {
-    let mut skip_increment = false;
-
-    // the user attached an owner_token. likely they're the same user that created the pasta
-    // but let's verify it just in case
-    if let Some(cookie) = req.cookie("owner_token") {
-        if verify_owner_token(cookie.value(), &id) {
-            // yay, it really is the same user and their cookie isn't expired
-            // so let's skip incrementing the read count
-            skip_increment = true;
-        }
-    }
+    // the uploader's first look at their own paste does not count as a read
+    let skip_increment = view_grants::redeem(&req, Purpose::Owner, &id).is_some();
 
     pastaresponse(data, id, String::from(""), skip_increment)
-}
-
-// when creating a pasta, the owner is issued a token with a 15-second expiration
-// this token is used to avoid incrementing the read count of the pasta when the owner views it
-fn verify_owner_token(token: &str, id: &str) -> bool {
-    // decode the token
-    if let Ok(numbers) = crate::util::hashids::HARSH.decode(token) {
-        if numbers.len() == 2 {
-            let expiry = numbers[0];
-            let token_id = numbers[1];
-            let timenow = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
-
-            // verify the token is valid
-            if Some(token_id) == slug_to_id(id) && expiry > timenow {
-                // yay, it's valid
-                return true;
-            }
-        }
-    }
-    false
 }
 
 #[get("/p/{id}")]

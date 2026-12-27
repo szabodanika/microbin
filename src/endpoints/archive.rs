@@ -1,8 +1,8 @@
 use crate::args::ARGS;
-use crate::pasta::slug_to_id;
 use crate::util::misc::remove_expired;
+use crate::util::view_grants::FileSource;
 use crate::AppState;
-use actix_web::{get, web, Error, HttpResponse};
+use actix_web::{get, web, Error, HttpRequest, HttpResponse};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -11,30 +11,18 @@ use std::io::Seek;
 
 #[get("/archive/{id}")]
 pub async fn get_archive(
+    request: HttpRequest,
     id: web::Path<String>,
     data: web::Data<AppState>,
 ) -> Result<HttpResponse, Error> {
     // get access to the pasta collection
     let mut pastas = data.lock_pastas();
 
-    let id_intern = slug_to_id(&id);
-
     // remove expired pastas (including this one if needed)
     remove_expired(&mut pastas);
 
-    // find the index of the pasta in the collection based on u64 id
-    let mut index: usize = 0;
-    let mut found: bool = false;
-    for (i, pasta) in pastas.iter().enumerate() {
-        if Some(pasta.id) == id_intern {
-            index = i;
-            found = true;
-            break;
-        }
-    }
-
-    if found {
-        let pasta = &pastas[index];
+    if let Some(source) = FileSource::find(&request, &pastas, &id) {
+        let pasta = source.pasta(&pastas);
 
         // this route takes no password, so it serves unencrypted pastes only
         if pasta.encrypt_server {
@@ -83,12 +71,12 @@ pub async fn get_archive(
         let mut buffer = Vec::new();
         zip_file.read_to_end(&mut buffer)?;
 
+        let disposition = format!("attachment; filename=\"{}.zip\"", pasta.id_as_animals());
+        source.count_read(&mut pastas);
+
         return Ok(HttpResponse::Ok()
             .content_type("application/zip")
-            .append_header((
-                "Content-Disposition",
-                format!("attachment; filename=\"{}.zip\"", pasta.id_as_animals()),
-            ))
+            .append_header(("Content-Disposition", disposition))
             .body(buffer));
     }
 

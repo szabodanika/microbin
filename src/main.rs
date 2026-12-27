@@ -35,6 +35,7 @@ pub mod util {
     pub mod telemetry;
     pub mod uploads;
     pub mod version;
+    pub mod view_grants;
     pub mod http_client;
 }
 

@@ -11,16 +11,21 @@ use crate::Pasta;
 
 use super::db::delete;
 use super::uploads::is_in_progress;
+use super::view_grants::is_being_viewed;
 
-pub fn remove_expired(pastas: &mut Vec<Pasta>) {
-    // get current time - this will be needed to check which pastas have expired
-    let timenow: i64 = match SystemTime::now().duration_since(UNIX_EPOCH) {
-        Ok(n) => n.as_secs(),
+pub fn unix_now() -> i64 {
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(n) => n.as_secs() as i64,
         Err(_) => {
             log::error!("SystemTime before UNIX EPOCH!");
             0
         }
-    } as i64;
+    }
+}
+
+pub fn remove_expired(pastas: &mut Vec<Pasta>) {
+    // get current time - this will be needed to check which pastas have expired
+    let timenow = unix_now();
 
     // the JSON database is rewritten from the list, so rows are deleted afterwards
     let mut removed_ids = Vec::new();
@@ -40,31 +45,6 @@ pub fn remove_expired(pastas: &mut Vec<Pasta>) {
             true
         } else {
             removed_ids.push(p.id);
-
-            // remove the file itself
-            if let Some(file) = &p.file {
-                if fs::remove_file(format!(
-                    "{}/attachments/{}/{}",
-                    ARGS.data_dir,
-                    p.id_as_animals(),
-                    file.name()
-                ))
-                .is_err()
-                {
-                    log::error!("Failed to delete file {}!", file.name())
-                }
-
-                // and remove the containing directory
-                if fs::remove_dir(format!(
-                    "{}/attachments/{}/",
-                    ARGS.data_dir,
-                    p.id_as_animals()
-                ))
-                .is_err()
-                {
-                    log::error!("Failed to delete directory {}!", file.name())
-                }
-            }
             false
         }
     });
@@ -73,9 +53,9 @@ pub fn remove_expired(pastas: &mut Vec<Pasta>) {
         delete(Some(pastas), Some(id));
     }
 
-    // Find and remove and attachment folders that 
-    // don't actually have an upload in the database pointing
-    // at them. Could be a result of an interrupted upload for example.
+    // Remove the attachment folders that no paste in the database points at:
+    // those of removed pastes and of interrupted uploads. A burned paste's
+    // files stay while the viewer who used it up can still fetch them.
 
     // Create a Set of valid IDs currently in the database
     let valid_ids: std::collections::HashSet<String> = pastas
@@ -90,9 +70,11 @@ pub fn remove_expired(pastas: &mut Vec<Pasta>) {
             if let Ok(file_type) = entry.file_type() {
                 if file_type.is_dir() {
                     if let Some(dir_name) = entry.file_name().to_str() {
-                        // Found an orphaned upload folder
-                        if !valid_ids.contains(dir_name) && !is_in_progress(dir_name) {
-                            log::info!("Removing orphaned upload directory: {}", dir_name);
+                        if !valid_ids.contains(dir_name)
+                            && !is_in_progress(dir_name)
+                            && !is_being_viewed(dir_name)
+                        {
+                            log::info!("Removing attachment directory: {}", dir_name);
                             if let Err(e) = fs::remove_dir_all(entry.path()) {
                                 log::error!("Failed to remove orphaned upload {}: {}", dir_name, e);
                             }

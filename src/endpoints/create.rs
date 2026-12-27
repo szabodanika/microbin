@@ -2,12 +2,12 @@ use crate::pasta::{id_to_slug, Pasta, PastaFile};
 use crate::util::db::insert;
 use crate::util::multipart::text_field;
 use crate::util::uploads::UploadInProgress;
+use crate::util::view_grants::{self, Purpose};
 use crate::util::misc::{encrypt, encrypt_file, text_pasta_type};
 use crate::args::{Args, ARGS};
 use crate::AppState;
 use actix_multipart::Multipart;
 use actix_web::error::ErrorBadRequest;
-use actix_web::cookie::Cookie;
 use actix_web::{get, web, Error, HttpResponse, Responder};
 use askama::Template;
 use bytesize::ByteSize;
@@ -336,6 +336,9 @@ pub async fn create(
 
     let encrypt_server = new_pasta.encrypt_server;
 
+    // lets the uploader look at an unencrypted paste without using up a read
+    let owner_cookie = (!encrypt_server).then(|| view_grants::issue(Purpose::Owner, &new_pasta));
+
     {
         let mut pastas = data.lock_pastas();
         pastas.push(new_pasta);
@@ -349,32 +352,16 @@ pub async fn create(
 
     let slug = id_to_slug(id);
 
-    if encrypt_server {
-        Ok(HttpResponse::Found()
+    match owner_cookie {
+        None => Ok(HttpResponse::Found()
             .append_header(("Location", format!("{}/auth/{}/success", ARGS.public_path_as_str(), slug)))
-            .finish())
-    } else {
-        // Generate time-limited token for initial view using Hashids
-        let timenow = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        let expiry = timenow + 15; // 15 seconds validity
-        
-        // Use global HARSH instance
-        let encoded_token = crate::util::hashids::HARSH.encode(&[expiry, id]);
-
-        Ok(HttpResponse::Found()
+            .finish()),
+        Some(cookie) => Ok(HttpResponse::Found()
             .append_header((
                 "Location",
                 format!("{}/upload/{}", ARGS.public_path_as_str(), slug),
             ))
-            .cookie(
-                Cookie::build("owner_token", encoded_token)
-                    .path("/")
-                    .max_age(actix_web::cookie::time::Duration::seconds(15))
-                    .finish(),
-            )
-            .finish())
+            .cookie(cookie)
+            .finish()),
     }
 }

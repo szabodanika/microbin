@@ -128,6 +128,14 @@ impl Pasta {
         self.file.iter().chain(self.attachments.iter().flatten())
     }
 
+    /// The attached file a download asks for: the named one, or the primary file.
+    pub fn file_named(&self, name: Option<&str>) -> Option<&PastaFile> {
+        match name {
+            Some(name) => self.files().find(|file| file.name() == name),
+            None => self.file.as_ref(),
+        }
+    }
+
     /// Where the server-encrypted copy of an attached file is stored. Old
     /// uploads kept their only file as `data.enc`.
     pub fn encrypted_file_path(&self, file_name: &str) -> String {

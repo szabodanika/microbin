@@ -2,18 +2,19 @@ use std::fs::File;
 use std::path::PathBuf;
 
 use crate::args::ARGS;
-use crate::pasta::slug_to_id;
 use crate::util::auth;
 use crate::util::misc::{decrypt_file, remove_expired};
+use crate::util::view_grants::FileSource;
 use crate::AppState;
 use actix_multipart::Multipart;
 use actix_web::http::header;
-use actix_web::{get, post, web, Error, HttpResponse};
+use actix_web::{get, post, web, Error, HttpRequest, HttpResponse};
 
 use std::collections::HashMap;
 
 #[post("/secure_file/{id}")]
 pub async fn post_secure_file(
+    request: HttpRequest,
     data: web::Data<AppState>,
     id: web::Path<String>,
     payload: Multipart,
@@ -25,90 +26,56 @@ pub async fn post_secure_file(
     // get access to the pasta collection
     let mut pastas = data.lock_pastas();
 
-    let id = slug_to_id(&id);
-
     // remove expired pastas (including this one if needed)
     remove_expired(&mut pastas);
 
-    // find the index of the pasta in the collection based on u64 id
-    let mut index: usize = 0;
-    let mut found: bool = false;
-    for (i, pasta) in pastas.iter().enumerate() {
-        if Some(pasta.id) == id {
-            index = i;
-            found = true;
-            break;
-        }
+    let Some(source) = FileSource::find(&request, &pastas, &id) else {
+        return Ok(HttpResponse::NotFound().finish());
+    };
+    let pasta = source.pasta(&pastas);
+
+    if !pasta.verify_password(&password) {
+        return Ok(HttpResponse::Found()
+            .append_header((
+                "Location",
+                format!("{}/auth_file/{}/incorrect", ARGS.public_path_as_str(), pasta.id_as_animals()),
+            ))
+            .finish());
     }
 
-    if found {
-        let mut target_filename = None;
-        if let Some(fname) = query.get("fname") {
-             // sanitize fname? It should match one of the attachments or file.
-             // Security check: ensure fname is in the list of files for this pasta
-             if let Some(file) = &pastas[index].file {
-                 if file.name() == *fname {
-                     target_filename = Some(file.name());
-                 }
-             }
-             if target_filename.is_none() {
-                 if let Some(attachments) = &pastas[index].attachments {
-                     for att in attachments {
-                         if att.name() == *fname {
-                             target_filename = Some(att.name());
-                             break;
-                         }
-                     }
-                 }
-             }
-        }
+    let Some(filename) = pasta
+        .file_named(query.get("fname").map(String::as_str))
+        .map(|file| file.name().to_string())
+    else {
+        return Ok(HttpResponse::NotFound().finish());
+    };
+    let Ok(file) = File::open(pasta.encrypted_file_path(&filename)) else {
+        return Ok(HttpResponse::NotFound().finish());
+    };
 
-        // Fallback to primary file if no fname or not found (and fname wasn't provided)
-        if target_filename.is_none() && query.get("fname").is_none() {
-             if let Some(file) = &pastas[index].file {
-                 target_filename = Some(file.name());
-             }
-        }
+    // Not compatible with NamedFile from actix_files (it needs a File
+    // to work therefore secure files do not support streaming
+    let decrypted_data: Vec<u8> = decrypt_file(&password, &file)?;
+    source.count_read(&mut pastas);
 
-        if !pastas[index].verify_password(&password) {
-            return Ok(HttpResponse::Found()
-                .append_header((
-                    "Location",
-                    format!("{}/auth_file/{}/incorrect", ARGS.public_path_as_str(), pastas[index].id_as_animals()),
-                ))
-                .finish());
-        }
+    // Set the content type based on the file extension
+    let content_type = mime_guess::from_path(&filename)
+        .first_or_octet_stream()
+        .to_string();
 
-        if let Some(filename) = target_filename {
-            if let Ok(file) = File::open(pastas[index].encrypted_file_path(filename)) {
-                // Not compatible with NamedFile from actix_files (it needs a File
-                // to work therefore secure files do not support streaming
-                let decrypted_data: Vec<u8> = decrypt_file(&password, &file)?;
-
-                // Set the content type based on the file extension
-                let content_type = mime_guess::from_path(&filename)
-                    .first_or_octet_stream()
-                    .to_string();
-
-                // Create a response with the decrypted data
-                let response = HttpResponse::Ok()
-                    .content_type(content_type)
-                    .append_header((
-                        "Content-Disposition",
-                        format!("attachment; filename=\"{}\"", filename),
-                    ))
-                    // TODO: make streaming <21-10-24, dvdsk>
-                    .body(decrypted_data);
-                return Ok(response);
-            }
-        }
-    }
-    Ok(HttpResponse::NotFound().finish())
+    // TODO: make streaming <21-10-24, dvdsk>
+    Ok(HttpResponse::Ok()
+        .content_type(content_type)
+        .append_header((
+            "Content-Disposition",
+            format!("attachment; filename=\"{}\"", filename),
+        ))
+        .body(decrypted_data))
 }
 
 #[get("/file/{id}")]
 pub async fn get_file(
-    request: actix_web::HttpRequest,
+    request: HttpRequest,
     id: web::Path<String>,
     data: web::Data<AppState>,
     query: web::Query<HashMap<String, String>>,
@@ -116,88 +83,52 @@ pub async fn get_file(
     // get access to the pasta collection
     let mut pastas = data.lock_pastas();
 
-    let id_intern = slug_to_id(&id);
-
     // remove expired pastas (including this one if needed)
     remove_expired(&mut pastas);
 
-    // find the index of the pasta in the collection based on u64 id
-    let mut index: usize = 0;
-    let mut found: bool = false;
-    for (i, pasta) in pastas.iter().enumerate() {
-        if Some(pasta.id) == id_intern {
-            index = i;
-            found = true;
-            break;
-        }
+    let Some(source) = FileSource::find(&request, &pastas, &id) else {
+        return Ok(HttpResponse::NotFound().finish());
+    };
+    let pasta = source.pasta(&pastas);
+
+    let Some(pasta_file) = pasta.file_named(query.get("fname").map(String::as_str)) else {
+        return Ok(HttpResponse::NotFound().finish());
+    };
+    let filename = pasta_file.name().to_string();
+
+    if pasta.encrypt_server {
+        return Ok(HttpResponse::Found()
+            .append_header((
+                "Location",
+                format!("{}/auth_file/{}", ARGS.public_path_as_str(), pasta.id_as_animals()),
+            ))
+            .finish());
     }
 
-    if found {
-        // Determine which file to serve
-        let mut target_file = None;
-        if let Some(fname) = query.get("fname") {
-            if let Some(file) = &pastas[index].file {
-                if file.name() == *fname {
-                    target_file = Some(file);
-                }
-            }
-            if target_file.is_none() {
-                if let Some(attachments) = &pastas[index].attachments {
-                    for att in attachments {
-                        if att.name() == *fname {
-                            target_file = Some(att);
-                            break;
-                        }
-                    }
-                }
-            }
-        } else {
-            // Default to primary file
-             if let Some(file) = &pastas[index].file {
-                target_file = Some(file);
-            }
-        }
+    // Construct the path to the file
+    let file_path = PathBuf::from(format!(
+        "{}/attachments/{}/{}",
+        ARGS.data_dir,
+        pasta.id_as_animals(),
+        filename
+    ));
 
-        if let Some(pasta_file) = target_file {
-            if pastas[index].encrypt_server {
-                return Ok(HttpResponse::Found()
-                    .append_header((
-                        "Location",
-                        format!("{}/auth_file/{}", ARGS.public_path_as_str(), pastas[index].id_as_animals()),
-                    ))
-                    .finish());
-            }
+    // This will stream the file and set the content type based on the
+    // file path
+    let file_reponse = actix_files::NamedFile::open(file_path)?;
+    source.count_read(&mut pastas);
 
-            // Construct the path to the file
-            let file_path = format!(
-                "{}/attachments/{}/{}",
-                ARGS.data_dir,
-                pastas[index].id_as_animals(),
-                pasta_file.name()
-            );
-            let file_path = PathBuf::from(file_path);
+    let disposition = if query.get("preview").map(|s| s == "true").unwrap_or(false) {
+        header::DispositionType::Inline
+    } else {
+        header::DispositionType::Attachment
+    };
 
-            // This will stream the file and set the content type based on the
-            // file path
-            let file_reponse = actix_files::NamedFile::open(file_path)?;
-            
-            let disposition = if query.get("preview").map(|s| s == "true").unwrap_or(false) {
-                header::DispositionType::Inline
-            } else {
-                header::DispositionType::Attachment
-            };
-
-            let file_reponse = file_reponse.set_content_disposition(header::ContentDisposition {
-                disposition,
-                parameters: vec![header::DispositionParam::Filename(
-                    pasta_file.name().to_string(),
-                )],
-            });
-            // This takes care of streaming/seeking using the Range
-            // header in the request.
-            return Ok(file_reponse.into_response(&request));
-        }
-    }
-
-    Ok(HttpResponse::NotFound().finish())
+    let file_reponse = file_reponse.set_content_disposition(header::ContentDisposition {
+        disposition,
+        parameters: vec![header::DispositionParam::Filename(filename)],
+    });
+    // This takes care of streaming/seeking using the Range
+    // header in the request.
+    Ok(file_reponse.into_response(&request))
 }
