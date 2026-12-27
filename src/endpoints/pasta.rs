@@ -1,10 +1,8 @@
 use crate::args::{Args, ARGS};
 use crate::endpoints::errors::ErrorTemplate;
-use crate::pasta::Pasta;
-use crate::util::animalnumbers::to_u64;
+use crate::pasta::{slug_to_id, Pasta};
 use crate::util::auth;
 use crate::util::db::update;
-use crate::util::hashids::to_u64 as hashid_to_u64;
 use crate::util::misc::remove_expired;
 use crate::AppState;
 use actix_multipart::Multipart;
@@ -27,13 +25,9 @@ fn pastaresponse(
     skip_increment: bool,
 ) -> HttpResponse {
     // get access to the pasta collection
-    let mut pastas = data.pastas.lock().unwrap();
+    let mut pastas = data.lock_pastas();
 
-    let id = if ARGS.hash_ids {
-        hashid_to_u64(&id).unwrap_or(0)
-    } else {
-        to_u64(&id.into_inner()).unwrap_or(0)
-    };
+    let id = slug_to_id(&id);
 
     // remove expired pastas (including this one if needed)
     remove_expired(&mut pastas);
@@ -42,7 +36,7 @@ fn pastaresponse(
     let mut index: usize = 0;
     let mut found: bool = false;
     for (i, pasta) in pastas.iter().enumerate() {
-        if pasta.id == id {
+        if Some(pasta.id) == id {
             index = i;
             found = true;
             break;
@@ -158,13 +152,7 @@ fn verify_owner_token(token: &str, id: &str) -> bool {
             let timenow = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
 
             // verify the token is valid
-            let target_id = if ARGS.hash_ids {
-                hashid_to_u64(id).unwrap_or(0)
-            } else {
-                to_u64(id).unwrap_or(0)
-            };
-
-            if token_id == target_id && expiry > timenow {
+            if Some(token_id) == slug_to_id(id) && expiry > timenow {
                 // yay, it's valid
                 return true;
             }
@@ -180,13 +168,9 @@ pub async fn getshortpasta(data: web::Data<AppState>, id: web::Path<String>) -> 
 
 fn urlresponse(data: web::Data<AppState>, id: web::Path<String>) -> HttpResponse {
     // get access to the pasta collection
-    let mut pastas = data.pastas.lock().unwrap();
+    let mut pastas = data.lock_pastas();
 
-    let id = if ARGS.hash_ids {
-        hashid_to_u64(&id).unwrap_or(0)
-    } else {
-        to_u64(&id.into_inner()).unwrap_or(0)
-    };
+    let id = slug_to_id(&id);
 
     // remove expired pastas (including this one if needed)
     remove_expired(&mut pastas);
@@ -196,7 +180,7 @@ fn urlresponse(data: web::Data<AppState>, id: web::Path<String>) -> HttpResponse
     let mut found: bool = false;
 
     for (i, pasta) in pastas.iter().enumerate() {
-        if pasta.id == id {
+        if Some(pasta.id) == id {
             index = i;
             found = true;
             break;
@@ -272,13 +256,9 @@ pub async fn getrawpasta(
     id: web::Path<String>,
 ) -> Result<HttpResponse, Error> {
     // get access to the pasta collection
-    let mut pastas = data.pastas.lock().unwrap();
+    let mut pastas = data.lock_pastas();
 
-    let id = if ARGS.hash_ids {
-        hashid_to_u64(&id).unwrap_or(0)
-    } else {
-        to_u64(&id.into_inner()).unwrap_or(0)
-    };
+    let id = slug_to_id(&id);
 
     // remove expired pastas (including this one if needed)
     remove_expired(&mut pastas);
@@ -287,7 +267,7 @@ pub async fn getrawpasta(
     let mut index: usize = 0;
     let mut found: bool = false;
     for (i, pasta) in pastas.iter().enumerate() {
-        if pasta.id == id {
+        if Some(pasta.id) == id {
             index = i;
             found = true;
             break;
@@ -345,13 +325,9 @@ pub async fn postrawpasta(
     let password = auth::password_from_multipart(payload).await?;
 
     // get access to the pasta collection
-    let mut pastas = data.pastas.lock().unwrap();
+    let mut pastas = data.lock_pastas();
 
-    let id = if ARGS.hash_ids {
-        hashid_to_u64(&id).unwrap_or(0)
-    } else {
-        to_u64(&id.into_inner()).unwrap_or(0)
-    };
+    let id = slug_to_id(&id);
 
     // remove expired pastas (including this one if needed)
     remove_expired(&mut pastas);
@@ -360,7 +336,7 @@ pub async fn postrawpasta(
     let mut index: usize = 0;
     let mut found: bool = false;
     for (i, pasta) in pastas.iter().enumerate() {
-        if pasta.id == id {
+        if Some(pasta.id) == id {
             index = i;
             found = true;
             break;

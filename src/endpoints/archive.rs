@@ -1,6 +1,5 @@
 use crate::args::ARGS;
-use crate::util::animalnumbers::to_u64;
-use crate::util::hashids::to_u64 as hashid_to_u64;
+use crate::pasta::slug_to_id;
 use crate::util::misc::remove_expired;
 use crate::AppState;
 use actix_web::{get, web, Error, HttpResponse};
@@ -16,13 +15,9 @@ pub async fn get_archive(
     data: web::Data<AppState>,
 ) -> Result<HttpResponse, Error> {
     // get access to the pasta collection
-    let mut pastas = data.pastas.lock().unwrap();
+    let mut pastas = data.lock_pastas();
 
-    let id_intern = if ARGS.hash_ids {
-        hashid_to_u64(&id).unwrap_or(0)
-    } else {
-        to_u64(&id.into_inner()).unwrap_or(0)
-    };
+    let id_intern = slug_to_id(&id);
 
     // remove expired pastas (including this one if needed)
     remove_expired(&mut pastas);
@@ -31,7 +26,7 @@ pub async fn get_archive(
     let mut index: usize = 0;
     let mut found: bool = false;
     for (i, pasta) in pastas.iter().enumerate() {
-        if pasta.id == id_intern {
+        if Some(pasta.id) == id_intern {
             index = i;
             found = true;
             break;

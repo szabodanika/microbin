@@ -4,10 +4,9 @@ use actix_web::{get, post, web, Error, HttpResponse};
 use crate::args::ARGS;
 use crate::endpoints::errors::ErrorTemplate;
 
-use crate::util::animalnumbers::to_u64;
+use crate::pasta::slug_to_id;
 use crate::util::auth;
 use crate::util::db::delete;
-use crate::util::hashids::to_u64 as hashid_to_u64;
 use crate::util::misc::remove_expired;
 use crate::AppState;
 use askama::Template;
@@ -15,16 +14,12 @@ use std::fs;
 
 #[get("/remove/{id}")]
 pub async fn remove(data: web::Data<AppState>, id: web::Path<String>) -> HttpResponse {
-    let mut pastas = data.pastas.lock().unwrap();
+    let mut pastas = data.lock_pastas();
 
-    let id = if ARGS.hash_ids {
-        hashid_to_u64(&id).unwrap_or(0)
-    } else {
-        to_u64(&id.into_inner()).unwrap_or(0)
-    };
+    let id = slug_to_id(&id);
 
     for (i, pasta) in pastas.iter().enumerate() {
-        if pasta.id == id {
+        if Some(pasta.id) == id {
             // if it's encrypted or read-only, it needs password to be deleted
             // OR if it is not editable (public immutable), it needs admin password to be deleted
             if pasta.encrypt_server || pasta.readonly || !pasta.editable {
@@ -50,7 +45,7 @@ pub async fn remove(data: web::Data<AppState>, id: web::Path<String>) -> HttpRes
             // remove it from in-memory pasta list
             pastas.remove(i);
 
-            delete(Some(&pastas), Some(id));
+            delete(Some(&pastas), id);
 
             return HttpResponse::Found()
                 .append_header(("Location", format!("{}/list", ARGS.public_path_as_str())))
@@ -71,20 +66,16 @@ pub async fn post_remove(
     id: web::Path<String>,
     payload: Multipart,
 ) -> Result<HttpResponse, Error> {
-    let id = if ARGS.hash_ids {
-        hashid_to_u64(&id).unwrap_or(0)
-    } else {
-        to_u64(&id.into_inner()).unwrap_or(0)
-    };
+    let id = slug_to_id(&id);
 
-    let mut pastas = data.pastas.lock().unwrap();
+    let mut pastas = data.lock_pastas();
 
     remove_expired(&mut pastas);
 
     let password = auth::password_from_multipart(payload).await?;
 
     for (i, pasta) in pastas.iter().enumerate() {
-        if pasta.id == id {
+        if Some(pasta.id) == id {
             if pastas[i].readonly || pastas[i].encrypt_server || !pastas[i].editable {
                 let is_admin = !password.is_empty() && password == *ARGS.auth_admin_password;
                 if !is_admin && !pasta.verify_password(&password) {
@@ -110,7 +101,7 @@ pub async fn post_remove(
                 // remove it from in-memory pasta list
                 pastas.remove(i);
 
-                delete(Some(&pastas), Some(id));
+                delete(Some(&pastas), id);
 
                 return Ok(HttpResponse::Found()
                     .append_header(("Location", format!("{}/list", ARGS.public_path_as_str())))

@@ -1,8 +1,7 @@
 use crate::args::Args;
 use crate::endpoints::errors::ErrorTemplate;
-use crate::util::animalnumbers::to_u64;
+use crate::pasta::slug_to_id;
 use crate::util::db::update;
-use crate::util::hashids::to_u64 as hashid_to_u64;
 use crate::util::misc::{encrypt, remove_expired};
 use crate::{AppState, Pasta, ARGS};
 use actix_multipart::Multipart;
@@ -23,18 +22,14 @@ struct EditTemplate<'a> {
 
 #[get("/edit/{id}")]
 pub async fn get_edit(data: web::Data<AppState>, id: web::Path<String>) -> HttpResponse {
-    let mut pastas = data.pastas.lock().unwrap();
+    let mut pastas = data.lock_pastas();
 
-    let id = if ARGS.hash_ids {
-        hashid_to_u64(&id).unwrap_or(0)
-    } else {
-        to_u64(&id.into_inner()).unwrap_or(0)
-    };
+    let id = slug_to_id(&id);
 
     remove_expired(&mut pastas);
 
     for pasta in pastas.iter() {
-        if pasta.id == id {
+        if Some(pasta.id) == id {
             if !pasta.editable {
                 return HttpResponse::Found()
                     .append_header(("Location", format!("{}/", ARGS.public_path_as_str())))
@@ -73,20 +68,16 @@ pub async fn get_edit_with_status(
     data: web::Data<AppState>,
     param: web::Path<(String, String)>,
 ) -> HttpResponse {
-    let mut pastas = data.pastas.lock().unwrap();
+    let mut pastas = data.lock_pastas();
 
     let (id, status) = param.into_inner();
 
-    let intern_id = if ARGS.hash_ids {
-        hashid_to_u64(&id).unwrap_or(0)
-    } else {
-        to_u64(&id).unwrap_or(0)
-    };
+    let intern_id = slug_to_id(&id);
 
     remove_expired(&mut pastas);
 
     for pasta in pastas.iter() {
-        if pasta.id == intern_id {
+        if Some(pasta.id) == intern_id {
             if !pasta.editable {
                 return HttpResponse::Found()
                     .append_header(("Location", format!("{}/", ARGS.public_path_as_str())))
@@ -126,11 +117,7 @@ pub async fn post_edit_private(
     id: web::Path<String>,
     mut payload: Multipart,
 ) -> Result<HttpResponse, Error> {
-    let id = if ARGS.hash_ids {
-        hashid_to_u64(&id).unwrap_or(0)
-    } else {
-        to_u64(&id.into_inner()).unwrap_or(0)
-    };
+    let id = slug_to_id(&id);
 
     let mut password = String::from("");
 
@@ -143,7 +130,7 @@ pub async fn post_edit_private(
     }
 
     // get access to the pasta collection
-    let mut pastas = data.pastas.lock().unwrap();
+    let mut pastas = data.lock_pastas();
 
     // remove expired pastas (including this one if needed)
     remove_expired(&mut pastas);
@@ -152,7 +139,7 @@ pub async fn post_edit_private(
     let mut index: usize = 0;
     let mut found: bool = false;
     for (i, pasta) in pastas.iter().enumerate() {
-        if pasta.id == id {
+        if Some(pasta.id) == id {
             index = i;
             found = true;
             break;
@@ -186,11 +173,7 @@ pub async fn post_submit_edit_private(
     id: web::Path<String>,
     mut payload: Multipart,
 ) -> Result<HttpResponse, Error> {
-    let id = if ARGS.hash_ids {
-        hashid_to_u64(&id).unwrap_or(0)
-    } else {
-        to_u64(&id.into_inner()).unwrap_or(0)
-    };
+    let id = slug_to_id(&id);
 
     let mut password = String::from("");
     let mut new_content = String::from("");
@@ -214,7 +197,7 @@ pub async fn post_submit_edit_private(
     }
 
     // get access to the pasta collection
-    let mut pastas = data.pastas.lock().unwrap();
+    let mut pastas = data.lock_pastas();
 
     // remove expired pastas (including this one if needed)
     remove_expired(&mut pastas);
@@ -223,7 +206,7 @@ pub async fn post_submit_edit_private(
     let mut index: usize = 0;
     let mut found: bool = false;
     for (i, pasta) in pastas.iter().enumerate() {
-        if pasta.id == id {
+        if Some(pasta.id) == id {
             index = i;
             found = true;
             break;
@@ -258,11 +241,7 @@ pub async fn post_edit(
     id: web::Path<String>,
     mut payload: Multipart,
 ) -> Result<HttpResponse, Error> {
-    let id = if ARGS.hash_ids {
-        hashid_to_u64(&id).unwrap_or(0)
-    } else {
-        to_u64(&id.into_inner()).unwrap_or(0)
-    };
+    let id = slug_to_id(&id);
 
     let mut new_content = String::from("");
     let mut password = String::from("");
@@ -285,13 +264,13 @@ pub async fn post_edit(
         }
     }
 
-    let mut pastas = data.pastas.lock().unwrap();
+    let mut pastas = data.lock_pastas();
 
     remove_expired(&mut pastas);
 
     let editable = pastas
         .iter()
-        .position(|pasta| pasta.id == id && pasta.editable && !pasta.encrypt_client);
+        .position(|pasta| Some(pasta.id) == id &&pasta.editable && !pasta.encrypt_client);
     if let Some(i) = editable {
         if (pastas[i].readonly || pastas[i].encrypt_server) && !pastas[i].verify_password(&password)
         {

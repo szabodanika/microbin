@@ -16,7 +16,7 @@ use env_logger::Builder;
 use log::LevelFilter;
 use std::fs;
 use std::io::Write;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub mod args;
 pub mod pasta;
@@ -55,6 +55,33 @@ pub mod endpoints {
 
 pub struct AppState {
     pub pastas: Mutex<Vec<Pasta>>,
+}
+
+impl AppState {
+    /// The paste list. A request that panicked while holding the lock must not
+    /// take every later request down with it, so poisoning is ignored.
+    pub fn lock_pastas(&self) -> MutexGuard<'_, Vec<Pasta>> {
+        self.pastas.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paste_list_stays_usable_after_a_panic_holding_the_lock() {
+        let state = AppState {
+            pastas: Mutex::new(Vec::new()),
+        };
+        let panicked = std::panic::catch_unwind(|| {
+            let _pastas = state.lock_pastas();
+            panic!("request handler panic");
+        });
+
+        assert!(panicked.is_err() && state.pastas.is_poisoned());
+        assert!(state.lock_pastas().is_empty());
+    }
 }
 
 #[actix_web::main]

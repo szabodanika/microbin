@@ -8,8 +8,8 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::args::ARGS;
-use crate::util::animalnumbers::to_animal_names;
-use crate::util::hashids::to_hashids;
+use crate::util::animalnumbers::{to_animal_names, to_u64 as animal_names_to_u64};
+use crate::util::hashids::{to_hashids, to_u64 as hashid_to_u64};
 use crate::util::misc::{decrypt, decrypt_file};
 use crate::util::syntaxhighlighter::html_highlight;
 
@@ -94,13 +94,29 @@ pub struct Pasta {
     pub pasta_type: String,
 }
 
+/// The slug that addresses the paste with this id in URLs and on disk.
+pub fn id_to_slug(id: u64) -> String {
+    if ARGS.hash_ids {
+        to_hashids(id)
+    } else {
+        to_animal_names(id)
+    }
+}
+
+/// The paste id a slug names. Only the exact slug the server hands out is
+/// accepted: id 0 is a real paste, so bad input must not fall back to it.
+pub fn slug_to_id(slug: &str) -> Option<u64> {
+    let id = if ARGS.hash_ids {
+        hashid_to_u64(slug).ok()?
+    } else {
+        animal_names_to_u64(slug).ok()?
+    };
+    (id_to_slug(id) == slug).then_some(id)
+}
+
 impl Pasta {
     pub fn id_as_animals(&self) -> String {
-        if ARGS.hash_ids {
-            to_hashids(self.id)
-        } else {
-            to_animal_names(self.id)
-        }
+        id_to_slug(self.id)
     }
 
     pub fn has_file(&self) -> bool {

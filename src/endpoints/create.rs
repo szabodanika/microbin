@@ -1,7 +1,5 @@
-use crate::pasta::{Pasta, PastaFile};
-use crate::util::animalnumbers::to_animal_names;
+use crate::pasta::{id_to_slug, Pasta, PastaFile};
 use crate::util::db::insert;
-use crate::util::hashids::to_hashids;
 use crate::util::misc::{encrypt, encrypt_file, text_pasta_type};
 use crate::args::{Args, ARGS};
 use crate::AppState;
@@ -372,7 +370,7 @@ pub async fn create(
     let encrypt_server = new_pasta.encrypt_server;
 
     {
-        let mut pastas = data.pastas.lock().unwrap();
+        let mut pastas = data.lock_pastas();
         pastas.push(new_pasta);
 
         for (_, pasta) in pastas.iter().enumerate() {
@@ -382,11 +380,7 @@ pub async fn create(
         }
     }
 
-    let slug = if ARGS.hash_ids {
-        to_hashids(id)
-    } else {
-        to_animal_names(id)
-    };
+    let slug = id_to_slug(id);
 
     if encrypt_server {
         Ok(HttpResponse::Found()

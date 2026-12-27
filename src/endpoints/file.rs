@@ -2,10 +2,9 @@ use std::fs::File;
 use std::path::PathBuf;
 
 use crate::args::ARGS;
+use crate::pasta::slug_to_id;
 use crate::util::auth;
-use crate::util::hashids::to_u64 as hashid_to_u64;
-use crate::util::misc::remove_expired;
-use crate::util::{animalnumbers::to_u64, misc::decrypt_file};
+use crate::util::misc::{decrypt_file, remove_expired};
 use crate::AppState;
 use actix_multipart::Multipart;
 use actix_web::http::header;
@@ -21,13 +20,9 @@ pub async fn post_secure_file(
     query: web::Query<HashMap<String, String>>,
 ) -> Result<HttpResponse, Error> {
     // get access to the pasta collection
-    let mut pastas = data.pastas.lock().unwrap();
+    let mut pastas = data.lock_pastas();
 
-    let id = if ARGS.hash_ids {
-        hashid_to_u64(&id).unwrap_or(0)
-    } else {
-        to_u64(&id.into_inner()).unwrap_or(0)
-    };
+    let id = slug_to_id(&id);
 
     // remove expired pastas (including this one if needed)
     remove_expired(&mut pastas);
@@ -36,7 +31,7 @@ pub async fn post_secure_file(
     let mut index: usize = 0;
     let mut found: bool = false;
     for (i, pasta) in pastas.iter().enumerate() {
-        if pasta.id == id {
+        if Some(pasta.id) == id {
             index = i;
             found = true;
             break;
@@ -118,13 +113,9 @@ pub async fn get_file(
     query: web::Query<HashMap<String, String>>,
 ) -> Result<HttpResponse, Error> {
     // get access to the pasta collection
-    let mut pastas = data.pastas.lock().unwrap();
+    let mut pastas = data.lock_pastas();
 
-    let id_intern = if ARGS.hash_ids {
-        hashid_to_u64(&id).unwrap_or(0)
-    } else {
-        to_u64(&id.into_inner()).unwrap_or(0)
-    };
+    let id_intern = slug_to_id(&id);
 
     // remove expired pastas (including this one if needed)
     remove_expired(&mut pastas);
@@ -133,7 +124,7 @@ pub async fn get_file(
     let mut index: usize = 0;
     let mut found: bool = false;
     for (i, pasta) in pastas.iter().enumerate() {
-        if pasta.id == id_intern {
+        if Some(pasta.id) == id_intern {
             index = i;
             found = true;
             break;

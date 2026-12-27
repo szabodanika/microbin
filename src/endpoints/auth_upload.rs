@@ -1,7 +1,6 @@
 use crate::args::{Args, ARGS};
 use crate::endpoints::errors::ErrorTemplate;
-use crate::util::animalnumbers::to_u64;
-use crate::util::hashids::to_u64 as hashid_to_u64;
+use crate::pasta::slug_to_id;
 use crate::util::misc::remove_expired;
 use crate::AppState;
 use actix_web::{get, web, HttpResponse};
@@ -21,18 +20,14 @@ struct AuthPasta<'a> {
 #[get("/auth/{id}")]
 pub async fn auth_upload(data: web::Data<AppState>, id: web::Path<String>) -> HttpResponse {
     // get access to the pasta collection
-    let mut pastas = data.pastas.lock().unwrap();
+    let mut pastas = data.lock_pastas();
 
     remove_expired(&mut pastas);
 
-    let intern_id = if ARGS.hash_ids {
-        hashid_to_u64(&id).unwrap_or(0)
-    } else {
-        to_u64(&id).unwrap_or(0)
-    };
+    let intern_id = slug_to_id(&id);
 
     for (_i, pasta) in pastas.iter().enumerate() {
-        if pasta.id == intern_id {
+        if Some(pasta.id) == intern_id {
             return HttpResponse::Ok().content_type("text/html; charset=utf-8").body(
                 AuthPasta {
                     args: &ARGS,
@@ -59,20 +54,16 @@ pub async fn auth_upload_with_status(
     param: web::Path<(String, String)>,
 ) -> HttpResponse {
     // get access to the pasta collection
-    let mut pastas = data.pastas.lock().unwrap();
+    let mut pastas = data.lock_pastas();
 
     remove_expired(&mut pastas);
 
     let (id, status) = param.into_inner();
 
-    let intern_id = if ARGS.hash_ids {
-        hashid_to_u64(&id).unwrap_or(0)
-    } else {
-        to_u64(&id).unwrap_or(0)
-    };
+    let intern_id = slug_to_id(&id);
 
     for (_i, pasta) in pastas.iter().enumerate() {
-        if pasta.id == intern_id {
+        if Some(pasta.id) == intern_id {
             return HttpResponse::Ok().content_type("text/html; charset=utf-8").body(
                 AuthPasta {
                     args: &ARGS,
@@ -96,18 +87,14 @@ pub async fn auth_upload_with_status(
 #[get("/auth_raw/{id}")]
 pub async fn auth_raw_pasta(data: web::Data<AppState>, id: web::Path<String>) -> HttpResponse {
     // get access to the pasta collection
-    let mut pastas = data.pastas.lock().unwrap();
+    let mut pastas = data.lock_pastas();
 
     remove_expired(&mut pastas);
 
-    let intern_id = if ARGS.hash_ids {
-        hashid_to_u64(&id).unwrap_or(0)
-    } else {
-        to_u64(&id).unwrap_or(0)
-    };
+    let intern_id = slug_to_id(&id);
 
     for (_i, pasta) in pastas.iter().enumerate() {
-        if pasta.id == intern_id {
+        if Some(pasta.id) == intern_id {
             return HttpResponse::Ok().content_type("text/html; charset=utf-8").body(
                 AuthPasta {
                     args: &ARGS,
@@ -134,20 +121,16 @@ pub async fn auth_raw_pasta_with_status(
     param: web::Path<(String, String)>,
 ) -> HttpResponse {
     // get access to the pasta collection
-    let mut pastas = data.pastas.lock().unwrap();
+    let mut pastas = data.lock_pastas();
 
     remove_expired(&mut pastas);
 
     let (id, status) = param.into_inner();
 
-    let intern_id = if ARGS.hash_ids {
-        hashid_to_u64(&id).unwrap_or(0)
-    } else {
-        to_u64(&id).unwrap_or(0)
-    };
+    let intern_id = slug_to_id(&id);
 
     for (_i, pasta) in pastas.iter().enumerate() {
-        if pasta.id == intern_id {
+        if Some(pasta.id) == intern_id {
             return HttpResponse::Ok().content_type("text/html; charset=utf-8").body(
                 AuthPasta {
                     args: &ARGS,
@@ -171,18 +154,14 @@ pub async fn auth_raw_pasta_with_status(
 #[get("/auth_edit_private/{id}")]
 pub async fn auth_edit_private(data: web::Data<AppState>, id: web::Path<String>) -> HttpResponse {
     // get access to the pasta collection
-    let mut pastas = data.pastas.lock().unwrap();
+    let mut pastas = data.lock_pastas();
 
     remove_expired(&mut pastas);
 
-    let intern_id = if ARGS.hash_ids {
-        hashid_to_u64(&id).unwrap_or(0)
-    } else {
-        to_u64(&id).unwrap_or(0)
-    };
+    let intern_id = slug_to_id(&id);
 
     for (_, pasta) in pastas.iter().enumerate() {
-        if pasta.id == intern_id {
+        if Some(pasta.id) == intern_id {
             return HttpResponse::Ok().content_type("text/html; charset=utf-8").body(
                 AuthPasta {
                     args: &ARGS,
@@ -209,20 +188,16 @@ pub async fn auth_edit_private_with_status(
     param: web::Path<(String, String)>,
 ) -> HttpResponse {
     // get access to the pasta collection
-    let mut pastas = data.pastas.lock().unwrap();
+    let mut pastas = data.lock_pastas();
 
     remove_expired(&mut pastas);
 
     let (id, status) = param.into_inner();
 
-    let intern_id = if ARGS.hash_ids {
-        hashid_to_u64(&id).unwrap_or(0)
-    } else {
-        to_u64(&id).unwrap_or(0)
-    };
+    let intern_id = slug_to_id(&id);
 
     for (_i, pasta) in pastas.iter().enumerate() {
-        if pasta.id == intern_id {
+        if Some(pasta.id) == intern_id {
             return HttpResponse::Ok().content_type("text/html; charset=utf-8").body(
                 AuthPasta {
                     args: &ARGS,
@@ -246,18 +221,14 @@ pub async fn auth_edit_private_with_status(
 #[get("/auth_file/{id}")]
 pub async fn auth_file(data: web::Data<AppState>, id: web::Path<String>) -> HttpResponse {
     // get access to the pasta collection
-    let mut pastas = data.pastas.lock().unwrap();
+    let mut pastas = data.lock_pastas();
 
     remove_expired(&mut pastas);
 
-    let intern_id = if ARGS.hash_ids {
-        hashid_to_u64(&id).unwrap_or(0)
-    } else {
-        to_u64(&id).unwrap_or(0)
-    };
+    let intern_id = slug_to_id(&id);
 
     for (_, pasta) in pastas.iter().enumerate() {
-        if pasta.id == intern_id {
+        if Some(pasta.id) == intern_id {
             return HttpResponse::Ok().content_type("text/html; charset=utf-8").body(
                 AuthPasta {
                     args: &ARGS,
@@ -284,20 +255,16 @@ pub async fn auth_file_with_status(
     param: web::Path<(String, String)>,
 ) -> HttpResponse {
     // get access to the pasta collection
-    let mut pastas = data.pastas.lock().unwrap();
+    let mut pastas = data.lock_pastas();
 
     remove_expired(&mut pastas);
 
     let (id, status) = param.into_inner();
 
-    let intern_id = if ARGS.hash_ids {
-        hashid_to_u64(&id).unwrap_or(0)
-    } else {
-        to_u64(&id).unwrap_or(0)
-    };
+    let intern_id = slug_to_id(&id);
 
     for (_i, pasta) in pastas.iter().enumerate() {
-        if pasta.id == intern_id {
+        if Some(pasta.id) == intern_id {
             return HttpResponse::Ok().content_type("text/html; charset=utf-8").body(
                 AuthPasta {
                     args: &ARGS,
@@ -321,18 +288,14 @@ pub async fn auth_file_with_status(
 #[get("/auth_remove_private/{id}")]
 pub async fn auth_remove_private(data: web::Data<AppState>, id: web::Path<String>) -> HttpResponse {
     // get access to the pasta collection
-    let mut pastas = data.pastas.lock().unwrap();
+    let mut pastas = data.lock_pastas();
 
     remove_expired(&mut pastas);
 
-    let intern_id = if ARGS.hash_ids {
-        hashid_to_u64(&id).unwrap_or(0)
-    } else {
-        to_u64(&id).unwrap_or(0)
-    };
+    let intern_id = slug_to_id(&id);
 
     for (_, pasta) in pastas.iter().enumerate() {
-        if pasta.id == intern_id {
+        if Some(pasta.id) == intern_id {
             return HttpResponse::Ok().content_type("text/html; charset=utf-8").body(
                 AuthPasta {
                     args: &ARGS,
@@ -359,20 +322,16 @@ pub async fn auth_remove_private_with_status(
     param: web::Path<(String, String)>,
 ) -> HttpResponse {
     // get access to the pasta collection
-    let mut pastas = data.pastas.lock().unwrap();
+    let mut pastas = data.lock_pastas();
 
     remove_expired(&mut pastas);
 
     let (id, status) = param.into_inner();
 
-    let intern_id = if ARGS.hash_ids {
-        hashid_to_u64(&id).unwrap_or(0)
-    } else {
-        to_u64(&id).unwrap_or(0)
-    };
+    let intern_id = slug_to_id(&id);
 
     for (_i, pasta) in pastas.iter().enumerate() {
-        if pasta.id == intern_id {
+        if Some(pasta.id) == intern_id {
             return HttpResponse::Ok().content_type("text/html; charset=utf-8").body(
                 AuthPasta {
                     args: &ARGS,
