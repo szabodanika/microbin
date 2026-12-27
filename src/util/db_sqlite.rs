@@ -1,7 +1,14 @@
 use bytesize::ByteSize;
 use rusqlite::{params, Connection};
 
-use crate::{args::ARGS, pasta::PastaFile, Pasta};
+use crate::{args::ARGS, pasta::PastaFile, util::misc::text_pasta_type, Pasta};
+
+/// Columns in the order `select_all_from_db` reads them. `SELECT *` would follow the
+/// table's physical order, which depends on when `attachments` was added.
+const SELECT_PASTAS: &str = "SELECT id, content, file_name, file_size, extension, read_only,
+    private, editable, encrypt_server, encrypt_client, encrypted_key, created, expiration,
+    last_read, read_count, burn_after_reads, pasta_type, attachments
+    FROM pasta ORDER BY created ASC";
 
 pub fn read_all() -> Vec<Pasta> {
     select_all_from_db()
@@ -133,7 +140,7 @@ pub fn select_all_from_db() -> Vec<Pasta> {
     let _ = conn.execute("ALTER TABLE pasta ADD COLUMN attachments TEXT", params![]);
 
     let mut stmt = conn
-        .prepare("SELECT * FROM pasta ORDER BY created ASC")
+        .prepare(SELECT_PASTAS)
         .expect("Failed to prepare SQL statement to load pastas");
 
     let pasta_iter = stmt
@@ -166,7 +173,11 @@ pub fn select_all_from_db() -> Vec<Pasta> {
                 last_read: row.get(13)?,
                 read_count: row.get(14)?,
                 burn_after_reads: row.get(15)?,
-                pasta_type: row.get(16)?,
+                // rows re-saved by the positional loader hold "null" here
+                pasta_type: match row.get::<_, String>(16)?.as_str() {
+                    stored @ ("text" | "url") => stored.to_string(),
+                    _ => text_pasta_type(&row.get::<_, String>(1)?).to_string(),
+                },
                 attachments: match row.get::<_, Option<String>>(17) {
                     Ok(Some(json)) => serde_json::from_str(&json).unwrap_or(None),
                     _ => None,

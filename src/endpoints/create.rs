@@ -2,7 +2,7 @@ use crate::pasta::{Pasta, PastaFile};
 use crate::util::animalnumbers::to_animal_names;
 use crate::util::db::insert;
 use crate::util::hashids::to_hashids;
-use crate::util::misc::{encrypt, encrypt_file, is_valid_url};
+use crate::util::misc::{encrypt, encrypt_file, text_pasta_type};
 use crate::args::{Args, ARGS};
 use crate::AppState;
 use actix_multipart::Multipart;
@@ -237,11 +237,7 @@ pub async fn create(
                 if !buf.is_empty() {
                     new_pasta.content = String::from_utf8(buf.to_vec())
                         .map_err(|_| ErrorBadRequest("Invalid UTF-8 in content"))?;
-                    new_pasta.pasta_type = if is_valid_url(new_pasta.content.as_str()) {
-                        String::from("url")
-                    } else {
-                        String::from("text")
-                    };
+                    new_pasta.pasta_type = text_pasta_type(&new_pasta.content).to_string();
                 }
                 continue;
             }

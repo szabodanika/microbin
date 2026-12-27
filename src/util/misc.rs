@@ -101,7 +101,16 @@ pub fn string_to_qr_svg(str: &str) -> String {
     qrcode_generator::to_svg_to_string(str, QrCodeEcc::Low, 256, None::<&str>).unwrap()
 }
 
-pub fn is_valid_url(url: &str) -> bool {
+/// `pasta_type` of a paste whose text is `content`.
+pub fn text_pasta_type(content: &str) -> &'static str {
+    if !content.is_empty() && is_valid_url(content) {
+        "url"
+    } else {
+        "text"
+    }
+}
+
+fn is_valid_url(url: &str) -> bool {
     let finder = LinkFinder::new();
     let spans: Vec<_> = finder.spans(url).collect();
     spans[0].as_str() == url && Some(&LinkKind::Url) == spans[0].kind()

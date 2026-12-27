@@ -1,0 +1,284 @@
+//! Black-box harness for the security tests: runs a real MicroBin binary with a
+//! throwaway data directory and talks to it over HTTP.
+//!
+//! Set `MICROBIN_TEST_BIN` to another build (for example the unfixed one) to run
+//! the same attacks against it.
+
+#![allow(dead_code)]
+
+use std::fs::File;
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use reqwest::blocking::{Client, RequestBuilder};
+use reqwest::redirect::Policy;
+
+const BINARY_OVERRIDE_ENV: &str = "MICROBIN_TEST_BIN";
+const HOST: &str = "127.0.0.1";
+const BOUNDARY: &str = "microbin-test-boundary";
+const START_TIMEOUT: Duration = Duration::from_secs(20);
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub struct Server {
+    child: Child,
+    dir: tempfile::TempDir,
+    env: Vec<(String, String)>,
+    pub url: String,
+    port: u16,
+    client: Client,
+}
+
+impl Server {
+    pub fn start() -> Server {
+        Server::start_with(&[])
+    }
+
+    pub fn start_with(env: &[(&str, &str)]) -> Server {
+        let dir = tempfile::tempdir().expect("temp dir");
+        // the JSON database path is relative to the working directory
+        std::fs::create_dir_all(dir.path().join("pasta_data")).expect("json dir");
+        let port = TcpListener::bind((HOST, 0))
+            .and_then(|l| l.local_addr())
+            .expect("free port")
+            .port();
+        let env: Vec<(String, String)> = env
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let child = spawn(&dir, port, &env);
+        let client = Client::builder()
+            .redirect(Policy::none())
+            .timeout(REQUEST_TIMEOUT)
+            .build()
+            .expect("http client");
+        let server = Server {
+            child,
+            dir,
+            env,
+            url: format!("http://{HOST}:{port}"),
+            port,
+            client,
+        };
+        server.wait_until_ready();
+        server
+    }
+
+    /// Stops the process and starts it again on the same data directory.
+    pub fn restart(&mut self) {
+        self.stop();
+        self.child = spawn(&self.dir, self.port, &self.env);
+        self.wait_until_ready();
+    }
+
+    fn stop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
+    fn wait_until_ready(&self) {
+        let start = Instant::now();
+        while std::net::TcpStream::connect((HOST, self.port)).is_err() {
+            assert!(
+                start.elapsed() < START_TIMEOUT,
+                "server did not start:\n{}",
+                self.log()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    pub fn address(&self) -> (&'static str, u16) {
+        (HOST, self.port)
+    }
+
+    pub fn data_dir(&self) -> PathBuf {
+        self.dir.path().join("data")
+    }
+
+    pub fn work_dir(&self) -> PathBuf {
+        self.dir.path().to_path_buf()
+    }
+
+    pub fn log(&self) -> String {
+        std::fs::read_to_string(self.dir.path().join("server.log")).unwrap_or_default()
+    }
+
+    pub fn get(&self, path: &str) -> Reply {
+        self.send(self.client.get(format!("{}{path}", self.url)))
+    }
+
+    pub fn get_with(&self, path: &str, headers: &[(&str, &str)]) -> Reply {
+        let mut request = self.client.get(format!("{}{path}", self.url));
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        self.send(request)
+    }
+
+    pub fn post(&self, path: &str, form: &Form) -> Reply {
+        self.post_with(path, form, &[])
+    }
+
+    pub fn post_with(&self, path: &str, form: &Form, headers: &[(&str, &str)]) -> Reply {
+        let mut request = self
+            .client
+            .post(format!("{}{path}", self.url))
+            .header(
+                "Content-Type",
+                format!("multipart/form-data; boundary={BOUNDARY}"),
+            )
+            .body(form.body());
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        self.send(request)
+    }
+
+    fn send(&self, request: RequestBuilder) -> Reply {
+        let response = match request.send() {
+            Ok(response) => response,
+            Err(error) => panic!("request failed: {error}\nserver log:\n{}", self.log()),
+        };
+        let status = response.status().as_u16();
+        let headers = response
+            .headers()
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.as_str().to_string(),
+                    String::from_utf8_lossy(v.as_bytes()).into_owned(),
+                )
+            })
+            .collect();
+        let body = response.bytes().expect("response body").to_vec();
+        Reply {
+            status,
+            headers,
+            body,
+        }
+    }
+
+    /// True if the server still answers a normal request.
+    pub fn is_alive(&self) -> bool {
+        self.client
+            .get(format!("{}/list", self.url))
+            .send()
+            .is_ok_and(|r| r.status().is_success())
+    }
+
+    /// Uploads a paste and returns its slug.
+    pub fn create(&self, form: &Form) -> String {
+        let reply = self.post("/upload", form);
+        let location = reply.location();
+        let slug = location
+            .trim_end_matches("/success")
+            .rsplit('/')
+            .next()
+            .unwrap_or_default();
+        assert!(
+            reply.status == 302 && !slug.is_empty(),
+            "upload failed: {} {}\n{}",
+            reply.status,
+            reply.text(),
+            self.log()
+        );
+        slug.to_string()
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn spawn(dir: &tempfile::TempDir, port: u16, env: &[(String, String)]) -> Child {
+    let binary = std::env::var(BINARY_OVERRIDE_ENV)
+        .unwrap_or_else(|_| env!("CARGO_BIN_EXE_microbin").to_string());
+    let log = File::options()
+        .create(true)
+        .append(true)
+        .open(dir.path().join("server.log"))
+        .expect("log file");
+    Command::new(binary)
+        .current_dir(dir.path())
+        .env_clear()
+        .env("MICROBIN_BIND", HOST)
+        .env("MICROBIN_PORT", port.to_string())
+        .env("MICROBIN_DATA_DIR", "data")
+        .env("MICROBIN_DISABLE_TELEMETRY", "true")
+        .env("MICROBIN_DISABLE_UPDATE_CHECKING", "true")
+        .envs(env.iter().cloned())
+        .stdout(Stdio::from(log.try_clone().expect("log handle")))
+        .stderr(Stdio::from(log))
+        .spawn()
+        .expect("start microbin")
+}
+
+pub struct Reply {
+    pub status: u16,
+    headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Reply {
+    pub fn header(&self, name: &str) -> &str {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map_or("", |(_, v)| v.as_str())
+    }
+
+    pub fn location(&self) -> &str {
+        self.header("location")
+    }
+
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+}
+
+/// A multipart body written by hand so attacks control every byte of names and values.
+#[derive(Default, Clone)]
+pub struct Form {
+    parts: Vec<u8>,
+}
+
+impl Form {
+    pub fn new() -> Form {
+        Form::default()
+    }
+
+    pub fn text(self, name: &str, value: &str) -> Form {
+        self.part(&format!("name=\"{name}\""), value.as_bytes())
+    }
+
+    pub fn bytes(self, name: &str, value: &[u8]) -> Form {
+        self.part(&format!("name=\"{name}\""), value)
+    }
+
+    /// Attaches a file. Quotes and backslashes in the name are escaped as in a
+    /// quoted header string, so the server receives them unchanged.
+    pub fn file(self, filename: &str, content: &[u8]) -> Form {
+        let escaped = filename.replace('\\', "\\\\").replace('"', "\\\"");
+        self.part(&format!("name=\"file\"; filename=\"{escaped}\""), content)
+    }
+
+    fn part(mut self, disposition: &str, content: &[u8]) -> Form {
+        self.parts.extend_from_slice(
+            format!("--{BOUNDARY}\r\nContent-Disposition: form-data; {disposition}\r\n\r\n")
+                .as_bytes(),
+        );
+        self.parts.extend_from_slice(content);
+        self.parts.extend_from_slice(b"\r\n");
+        self
+    }
+
+    pub fn body(&self) -> Vec<u8> {
+        let mut body = self.parts.clone();
+        body.extend_from_slice(format!("--{BOUNDARY}--\r\n").as_bytes());
+        body
+    }
+}
