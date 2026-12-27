@@ -11,7 +11,7 @@ use askama::Template;
 use futures::TryStreamExt;
 
 #[derive(Template)]
-#[template(path = "edit.html", escape = "none")]
+#[template(path = "edit.html")]
 struct EditTemplate<'a> {
     pasta: &'a Pasta,
     args: &'a Args,

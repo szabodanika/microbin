@@ -8,11 +8,11 @@
 <div style="text-align: center; padding: 3rem;">
   {% if pasta.pasta_type == "url" %}
   <a href="{{ args.public_path_as_str() }}/url/{{pasta.id_as_animals()}}">
-    {{qr}}
+    {{qr|safe}}
   </a>
   {% else %}
   <a href="{{ args.public_path_as_str() }}/upload/{{pasta.id_as_animals()}}">
-    {{qr}}
+    {{qr|safe}}
   </a>
   {% endif %}
 </div>

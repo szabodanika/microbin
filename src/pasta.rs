@@ -13,6 +13,10 @@ use crate::util::hashids::{to_hashids, to_u64 as hashid_to_u64};
 use crate::util::misc::{decrypt, decrypt_file};
 use crate::util::syntaxhighlighter::html_highlight;
 
+/// Replaced in uploaded file names: spaces, and characters that are markup or
+/// that file systems and HTTP headers do not allow.
+const UNSAFE_NAME_CHARS: &str = " <>:\"\\|?*";
+
 #[derive(Serialize, Deserialize, PartialEq, Debug, Eq, Clone)]
 pub struct PastaFile {
     pub name: String,
@@ -23,7 +27,9 @@ impl PastaFile {
     pub fn from_unsanitized(path: &str) -> Result<Self, &'static str> {
         let path = Path::new(path);
         let name = path.file_name().ok_or("Path did not contain a file name")?;
-        let name = name.to_string_lossy().replace(' ', "_");
+        let name = name
+            .to_string_lossy()
+            .replace(|c: char| c.is_control() || UNSAFE_NAME_CHARS.contains(c), "_");
         Ok(Self {
             name,
             size: ByteSize::b(0),
@@ -364,5 +370,24 @@ impl Pasta {
 impl fmt::Display for Pasta {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.content)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uploaded_names_lose_paths_and_markup_but_keep_ordinary_characters() {
+        let cases = [
+            ("../../etc/passwd", "passwd"),
+            ("a<svg\tonload=x>.txt", "a_svg_onload=x_.txt"),
+            ("x\"onfocus=\r\n.png", "x_onfocus=__.png"),
+            ("Q&A (final) résumé's-v2.pdf", "Q&A_(final)_résumé's-v2.pdf"),
+        ];
+        for (uploaded, stored) in cases {
+            let file = PastaFile::from_unsanitized(uploaded).expect(uploaded);
+            assert_eq!(file.name(), stored, "for upload name {uploaded:?}");
+        }
     }
 }

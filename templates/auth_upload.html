@@ -2,7 +2,8 @@
 
 {% if encrypt_client %}
 
-<form id="auth-form" method="POST" action="{{ args.public_path_as_str() }}/{{path}}/{{id}}" enctype="multipart/form-data">
+<form id="auth-form" method="POST" action="{{ args.public_path_as_str() }}/{{path}}/{{id}}" enctype="multipart/form-data"
+  data-encrypted-key="{{ encrypted_key }}">
   {% if status == "success" %}
   <b>
     Success!
@@ -35,7 +36,7 @@
       return false;
     }
 
-    let key = decryptWithPassword(passwordField.value, "{{ encrypted_key }}");
+    let key = decryptWithPassword(passwordField.value, form.dataset.encryptedKey);
 
     if (key) {
       passwordHiddenField.value = key;

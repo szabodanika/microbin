@@ -7,7 +7,7 @@ use actix_web::{get, web, HttpResponse};
 use askama::Template;
 
 #[derive(Template)]
-#[template(path = "qr.html", escape = "none")]
+#[template(path = "qr.html")]
 struct QRTemplate<'a> {
     qr: &'a String,
     pasta: &'a Pasta,

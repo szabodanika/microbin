@@ -13,7 +13,7 @@ use askama::Template;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Template)]
-#[template(path = "upload.html", escape = "none")]
+#[template(path = "upload.html")]
 struct PastaTemplate<'a> {
     pasta: &'a Pasta,
     args: &'a Args,
