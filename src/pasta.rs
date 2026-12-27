@@ -17,9 +17,11 @@ use crate::util::syntaxhighlighter::html_highlight;
 /// that file systems and HTTP headers do not allow.
 const UNSAFE_NAME_CHARS: &str = " <>:\"\\|?*";
 
-/// The only types a browser may render from our origin. Anything else, SVG and
-/// HTML above all, could run script there and is sent as a download.
-const INLINE_IMAGE_TYPES: [&str; 7] = [
+/// Besides video and audio, the only types a browser may render from our origin.
+/// Anything else, SVG and HTML above all, could run script there and is sent as
+/// a download.
+const INLINE_TYPES: [&str; 8] = [
+    "application/pdf",
     "image/png",
     "image/jpeg",
     "image/gif",
@@ -28,6 +30,7 @@ const INLINE_IMAGE_TYPES: [&str; 7] = [
     "image/avif",
     "image/x-icon",
 ];
+const INLINE_MEDIA_PREFIXES: [&str; 2] = ["video/", "audio/"];
 
 #[derive(Serialize, Deserialize, PartialEq, Debug, Eq, Clone)]
 pub struct PastaFile {
@@ -72,7 +75,12 @@ impl PastaFile {
     pub fn safe_to_show_inline(&self) -> bool {
         mime_guess::from_path(&self.name)
             .first_raw()
-            .is_some_and(|mime| INLINE_IMAGE_TYPES.contains(&mime))
+            .is_some_and(|mime| {
+                INLINE_TYPES.contains(&mime)
+                    || INLINE_MEDIA_PREFIXES
+                        .iter()
+                        .any(|prefix| mime.starts_with(prefix))
+            })
     }
 
     pub fn is_video(&self) -> bool {
@@ -401,12 +409,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_raster_images_may_be_shown_inline() {
+    fn only_files_that_cannot_run_script_may_be_shown_inline() {
         let shown = |name: &str| PastaFile::from_unsanitized(name).unwrap().safe_to_show_inline();
-        for name in ["a.png", "a.JPG", "a.jpeg", "a.gif", "a.webp", "a.bmp", "a.ico"] {
+        for name in [
+            "a.png", "a.JPG", "a.jpeg", "a.gif", "a.webp", "a.bmp", "a.ico", "a.pdf", "a.mp4",
+            "a.webm", "a.mov", "a.mp3", "a.ogg", "a.wav",
+        ] {
             assert!(shown(name), "{name} should preview inline");
         }
-        for name in ["a.svg", "a.SVG", "a.html", "a.xml", "a.js", "a.pdf", "png", "a.png.svg"] {
+        for name in ["a.svg", "a.SVG", "a.html", "a.xml", "a.js", "png", "a.png.svg"] {
             assert!(!shown(name), "{name} must be a download");
         }
     }

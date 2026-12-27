@@ -25,9 +25,14 @@ const ACTIVE_FILES: [&str; 8] = [
     "evil.mjs",
 ];
 
+const PNG_HEADER: &[u8] = b"\x89PNG\r\n\x1a\n";
+
 /// Smallest valid file headers are enough: the server picks the type by name.
-const IMAGES: [(&str, &str, &[u8]); 4] = [
-    ("pixel.png", "image/png", b"\x89PNG\r\n\x1a\n"),
+const PREVIEWABLE: [(&str, &str, &[u8]); 7] = [
+    ("paper.pdf", "application/pdf", b"%PDF-1.4"),
+    ("clip.mp4", "video/mp4", b"\x00\x00\x00\x18ftypmp42"),
+    ("song.mp3", "audio/mpeg", b"ID3\x04\x00"),
+    ("pixel.png", "image/png", PNG_HEADER),
     ("pixel.jpg", "image/jpeg", b"\xff\xd8\xff\xe0\x00\x10JFIF\x00"),
     ("pixel.gif", "image/gif", b"GIF89a\x01\x00\x01\x00"),
     ("pixel.webp", "image/webp", b"RIFF\x1a\x00\x00\x00WEBPVP8 "),
@@ -78,7 +83,7 @@ fn active_content_attachment_preview_by_name_is_a_download_with_nosniff() {
     let slug = server.create(
         &Form::new()
             .text("privacy", "public")
-            .file("cover.png", IMAGES[0].2)
+            .file("cover.png", PNG_HEADER)
             .file("evil.svg", SCRIPT_PAYLOAD),
     );
     // the link the gallery thumbnail itself points at
@@ -91,9 +96,9 @@ fn active_content_attachment_preview_by_name_is_a_download_with_nosniff() {
 }
 
 #[test]
-fn real_images_still_preview_inline() {
+fn images_and_media_still_preview_inline() {
     let server = Server::start();
-    for (name, mime, bytes) in IMAGES {
+    for (name, mime, bytes) in PREVIEWABLE {
         let slug = server.create(&Form::new().text("privacy", "public").file(name, bytes));
         let reply = server.get(&format!("/file/{slug}?preview=true"));
         assert_eq!(reply.status, STATUS_OK, "{name}: {}", describe(&reply));
