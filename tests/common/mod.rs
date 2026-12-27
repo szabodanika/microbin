@@ -11,6 +11,7 @@ use std::io::Read;
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use reqwest::blocking::{Client, RequestBuilder};
@@ -53,10 +54,7 @@ impl Server {
         let dir = tempfile::tempdir().expect("temp dir");
         // the JSON database path is relative to the working directory
         std::fs::create_dir_all(dir.path().join("pasta_data")).expect("json dir");
-        let port = TcpListener::bind((HOST, 0))
-            .and_then(|l| l.local_addr())
-            .expect("free port")
-            .port();
+        let port = free_port();
         let env: Vec<(String, String)> = env
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -284,6 +282,19 @@ impl Drop for Server {
     }
 }
 
+/// Held while probing for a port and while starting a server: macOS cannot create
+/// sockets close-on-exec atomically, so a server started at that moment would
+/// inherit the probe and keep the port from the test that asked for it.
+static PORT_PROBE: Mutex<()> = Mutex::new(());
+
+fn free_port() -> u16 {
+    let _no_spawn = PORT_PROBE.lock().unwrap_or_else(PoisonError::into_inner);
+    TcpListener::bind((HOST, 0))
+        .and_then(|l| l.local_addr())
+        .expect("free port")
+        .port()
+}
+
 fn spawn(dir: &tempfile::TempDir, port: u16, env: &[(String, String)]) -> Child {
     let binary = std::env::var(BINARY_OVERRIDE_ENV)
         .unwrap_or_else(|_| env!("CARGO_BIN_EXE_microbin").to_string());
@@ -292,6 +303,7 @@ fn spawn(dir: &tempfile::TempDir, port: u16, env: &[(String, String)]) -> Child 
         .append(true)
         .open(dir.path().join("server.log"))
         .expect("log file");
+    let _no_probe = PORT_PROBE.lock().unwrap_or_else(PoisonError::into_inner);
     Command::new(binary)
         .current_dir(dir.path())
         .env_clear()
