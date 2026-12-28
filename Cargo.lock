@@ -2157,7 +2157,7 @@ checksum = "f8ca58f447f06ed17d5fc4043ce1b10dd205e060fb3ce5b979b8ed8e59ff3f79"
 
 [[package]]
 name = "microbin"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "actix-files",
  "actix-multipart",
