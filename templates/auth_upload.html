@@ -2,7 +2,8 @@
 
 {% if encrypt_client %}
 
-<form id="auth-form" method="POST" action="{{ args.public_path_as_str() }}/{{path}}/{{id}}" enctype="multipart/form-data">
+<form id="auth-form" method="POST" action="{{ args.public_path_as_str() }}/{{path}}/{{id}}" enctype="multipart/form-data"
+  data-encrypted-key="{{ encrypted_key }}">
   {% if status == "success" %}
   <b>
     Success!
@@ -28,34 +29,27 @@
   const passwordField = document.getElementById("password-field");
   const passwordHiddenField = document.getElementById("password-hidden");
 
-  form.onsubmit = function () {
+  form.onsubmit = async function (event) {
+    event.preventDefault();
 
     if (passwordField.value.trim() == "") {
       passwordField.focus();
-      return false;
+      return;
+    }
+    if (!canEncryptInThisBrowser()) {
+      alert(INSECURE_CONTEXT_MESSAGE);
+      return;
     }
 
-    let key = decryptWithPassword(passwordField.value, "{{ encrypted_key }}");
-
-    if (key) {
-      passwordHiddenField.value = key;
+    try {
+      passwordHiddenField.value = (await openSecret(passwordField.value, form.dataset.encryptedKey)).serverPassword;
+    } catch {
+      // only an older upload can tell a wrong password before asking the server
+      alert(WRONG_KEY_MESSAGE);
+      return;
     }
-
+    form.submit();
   };
-
-  function decryptWithPassword(password, encryptedHex) {
-    const passwordBytes = aesjs.utils.utf8.toBytes(password.padStart(32, "#"));
-    const encryptedBytes = aesjs.utils.hex.toBytes(encryptedHex);
-    const aesCtr = new aesjs.ModeOfOperation.ctr(passwordBytes);
-    const decryptedBytes = aesCtr.decrypt(encryptedBytes);
-    const res = aesjs.utils.utf8.fromBytes(decryptedBytes);
-
-    if (res.endsWith("!0K")) {
-      return res.substring(0, res.length - "!0K".length);
-    } else {
-      return null;
-    }
-  }
 </script>
 
 {% else %}
@@ -90,12 +84,6 @@
     if (passwordField.value.trim() == "") {
       passwordField.focus();
       return false;
-    }
-
-    let key = decryptWithPassword(passwordField.value, "{{ encrypted_key }}");
-
-    if (key) {
-      passwordHiddenField.value = key;
     }
 
   };

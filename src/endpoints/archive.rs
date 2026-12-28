@@ -1,9 +1,8 @@
 use crate::args::ARGS;
-use crate::util::animalnumbers::to_u64;
-use crate::util::hashids::to_u64 as hashid_to_u64;
 use crate::util::misc::remove_expired;
+use crate::util::view_grants::FileSource;
 use crate::AppState;
-use actix_web::{get, web, Error, HttpResponse};
+use actix_web::{get, web, Error, HttpRequest, HttpResponse};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -12,34 +11,28 @@ use std::io::Seek;
 
 #[get("/archive/{id}")]
 pub async fn get_archive(
+    request: HttpRequest,
     id: web::Path<String>,
     data: web::Data<AppState>,
 ) -> Result<HttpResponse, Error> {
     // get access to the pasta collection
-    let mut pastas = data.pastas.lock().unwrap();
-
-    let id_intern = if ARGS.hash_ids {
-        hashid_to_u64(&id).unwrap_or(0)
-    } else {
-        to_u64(&id.into_inner()).unwrap_or(0)
-    };
+    let mut pastas = data.lock_pastas();
 
     // remove expired pastas (including this one if needed)
     remove_expired(&mut pastas);
 
-    // find the index of the pasta in the collection based on u64 id
-    let mut index: usize = 0;
-    let mut found: bool = false;
-    for (i, pasta) in pastas.iter().enumerate() {
-        if pasta.id == id_intern {
-            index = i;
-            found = true;
-            break;
-        }
-    }
+    if let Some(source) = FileSource::find(&request, &pastas, &id) {
+        let pasta = source.pasta(&pastas);
 
-    if found {
-        let pasta = &pastas[index];
+        // this route takes no password, so it serves unencrypted pastes only
+        if pasta.encrypt_server {
+            return Ok(HttpResponse::Found()
+                .append_header((
+                    "Location",
+                    format!("{}/auth/{}", ARGS.public_path_as_str(), pasta.id_as_animals()),
+                ))
+                .finish());
+        }
 
         // Create a temporary file for the zip
         let zip_file = tempfile::tempfile()?;
@@ -59,72 +52,15 @@ pub async fn get_archive(
             Ok(())
         };
 
-        // Add primary file
-        if let Some(file) = &pasta.file {
-            let file_path = if pasta.encrypt_server {
-                // If encrypted, we download the encrypted data
-                 format!(
-                    "{}/attachments/{}/{}.enc",
-                    ARGS.data_dir,
-                    pasta.id_as_animals(),
-                    file.name()
-                )
-            } else {
-                 format!(
-                    "{}/attachments/{}/{}",
-                    ARGS.data_dir,
-                    pasta.id_as_animals(),
-                    file.name()
-                )
-            };
-            
-            // Check if .enc exists, if not try legacy data.enc for encrypted
-             let mut final_path = PathBuf::from(&file_path);
-             if pasta.encrypt_server && !final_path.exists() {
-                  final_path = PathBuf::from(format!(
-                    "{}/attachments/{}/data.enc",
-                    ARGS.data_dir,
-                    pasta.id_as_animals()
-                ));
-             }
-
-            if final_path.exists() {
-                 let filename = if pasta.encrypt_server {
-                     format!("{}.enc", file.name())
-                 } else {
-                     file.name().to_string()
-                 };
-                add_file_to_zip(&filename, final_path)?;
-            }
-        }
-
-        // Add attachments
-        if let Some(attachments) = &pasta.attachments {
-            for file in attachments {
-                 let file_path = if pasta.encrypt_server {
-                    format!(
-                        "{}/attachments/{}/{}.enc",
-                        ARGS.data_dir,
-                        pasta.id_as_animals(),
-                        file.name()
-                    )
-                } else {
-                    format!(
-                        "{}/attachments/{}/{}",
-                        ARGS.data_dir,
-                        pasta.id_as_animals(),
-                        file.name()
-                    )
-                };
-                 let final_path = PathBuf::from(&file_path);
-                 if final_path.exists() {
-                     let filename = if pasta.encrypt_server {
-                         format!("{}.enc", file.name())
-                     } else {
-                         file.name().to_string()
-                     };
-                    add_file_to_zip(&filename, final_path)?;
-                 }
+        for file in pasta.files() {
+            let path = PathBuf::from(format!(
+                "{}/attachments/{}/{}",
+                ARGS.data_dir,
+                pasta.id_as_animals(),
+                file.name()
+            ));
+            if path.exists() {
+                add_file_to_zip(file.name(), path)?;
             }
         }
 
@@ -135,12 +71,12 @@ pub async fn get_archive(
         let mut buffer = Vec::new();
         zip_file.read_to_end(&mut buffer)?;
 
+        let disposition = format!("attachment; filename=\"{}.zip\"", pasta.id_as_animals());
+        source.count_read(&mut pastas);
+
         return Ok(HttpResponse::Ok()
             .content_type("application/zip")
-            .append_header((
-                "Content-Disposition",
-                format!("attachment; filename=\"{}.zip\"", pasta.id_as_animals()),
-            ))
+            .append_header(("Content-Disposition", disposition))
             .body(buffer));
     }
 

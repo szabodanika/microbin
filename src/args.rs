@@ -7,6 +7,10 @@ use std::net::IpAddr;
 use std::str::FromStr;
 use crate::fs;
 
+/// The admin password earlier versions came with. Everyone knows it, so it is
+/// treated like no password at all.
+const PUBLISHED_ADMIN_PASSWORD: &str = "m1cr0b1n";
+
 lazy_static! {
     pub static ref ARGS: Args = Args::parse();
 }
@@ -23,7 +27,8 @@ pub struct Args {
     #[clap(long, env = "MICROBIN_ADMIN_USERNAME", default_value = "admin")]
     pub auth_admin_username: SecretArg,
 
-    #[clap(long, env = "MICROBIN_ADMIN_PASSWORD", default_value = "m1cr0b1n")]
+    /// Admin access stays off until this is set.
+    #[clap(long, env = "MICROBIN_ADMIN_PASSWORD", default_value = "")]
     pub auth_admin_password: SecretArg,
 
     #[clap(long, env = "MICROBIN_EDITABLE", action = clap::ArgAction::Set, default_value_t = true)]
@@ -91,6 +96,16 @@ pub struct Args {
 
     #[clap(short, long, env = "MICROBIN_DEFAULT_BURN_AFTER", default_value_t = 0)]
     pub default_burn_after: u16,
+
+    /// Ask before showing a paste that this read will delete.
+    #[clap(long, env = "MICROBIN_WARN_BEFORE_BURN", action = clap::ArgAction::Set, default_value_t = false)]
+    pub warn_before_burn: bool,
+
+    /// Length of new upload addresses, in animal names (hash ids grow alike).
+    /// Longer addresses are harder to guess.
+    #[clap(long, env = "MICROBIN_ID_LENGTH", default_value_t = 3,
+        value_parser = clap::value_parser!(u32).range(1..=10))]
+    pub id_length: u32,
 
     #[clap(long, env = "MICROBIN_WIDE")]
     pub wide: bool,
@@ -161,6 +176,16 @@ pub struct Args {
 }
 
 impl Args {
+    pub fn admin_enabled(&self) -> bool {
+        !self.auth_admin_password.is_empty()
+            && *self.auth_admin_password != PUBLISHED_ADMIN_PASSWORD
+    }
+
+    /// Whether `password` grants admin rights.
+    pub fn is_admin_password(&self, password: &str) -> bool {
+        self.admin_enabled() && *self.auth_admin_password == password
+    }
+
     pub fn public_path_as_str(&self) -> String {
         if self.public_path.is_some() {
             self.public_path.as_ref().unwrap().to_string()
@@ -228,6 +253,8 @@ impl Args {
             gc_days: self.gc_days,
             enable_burn_after: self.enable_burn_after,
             default_burn_after: self.default_burn_after,
+            warn_before_burn: self.warn_before_burn,
+            id_length: self.id_length,
             wide: self.wide,
             qr: self.qr,
             eternal_pasta: self.eternal_pasta,

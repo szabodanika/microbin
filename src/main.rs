@@ -7,7 +7,9 @@ use crate::endpoints::{
 };
 use crate::pasta::Pasta;
 use crate::util::db::read_all;
+use crate::util::rate_limit::limit_password_guesses;
 use crate::util::telemetry::start_telemetry_thread;
+use actix_web::http::header;
 use actix_web::middleware::Condition;
 use actix_web::{middleware, web, App, HttpServer};
 use actix_web_httpauth::middleware::HttpAuthentication;
@@ -16,7 +18,7 @@ use env_logger::Builder;
 use log::LevelFilter;
 use std::fs;
 use std::io::Write;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub mod args;
 pub mod pasta;
@@ -24,15 +26,20 @@ pub mod pasta;
 pub mod util {
     pub mod animalnumbers;
     pub mod auth;
+    pub mod crypto;
     pub mod db;
     pub mod db_json;
     #[cfg(feature = "default")]
     pub mod db_sqlite;
     pub mod hashids;
     pub mod misc;
+    pub mod multipart;
+    pub mod rate_limit;
     pub mod syntaxhighlighter;
     pub mod telemetry;
+    pub mod uploads;
     pub mod version;
+    pub mod view_grants;
     pub mod http_client;
 }
 
@@ -57,6 +64,41 @@ pub struct AppState {
     pub pastas: Mutex<Vec<Pasta>>,
 }
 
+impl AppState {
+    /// The paste list. A request that panicked while holding the lock must not
+    /// take every later request down with it, so poisoning is ignored.
+    pub fn lock_pastas(&self) -> MutexGuard<'_, Vec<Pasta>> {
+        self.pastas.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether `password` fits the paste `id`, checked without holding the list.
+    /// Deriving the key takes long; handlers call this first, so that their own
+    /// check under the lock finds the key already derived.
+    pub fn check_password_unlocked(&self, id: Option<u64>, password: &str) -> bool {
+        let pasta = self.lock_pastas().iter().find(|p| Some(p.id) == id).cloned();
+        pasta.is_some_and(|pasta| pasta.verify_password(password))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paste_list_stays_usable_after_a_panic_holding_the_lock() {
+        let state = AppState {
+            pastas: Mutex::new(Vec::new()),
+        };
+        let panicked = std::panic::catch_unwind(|| {
+            let _pastas = state.lock_pastas();
+            panic!("request handler panic");
+        });
+
+        assert!(panicked.is_err() && state.pastas.is_poisoned());
+        assert!(state.lock_pastas().is_empty());
+    }
+}
+
 #[actix_web::main]
 async fn main() -> std::io::Result<()> {
     Builder::new()
@@ -77,6 +119,12 @@ async fn main() -> std::io::Result<()> {
         ARGS.bind.to_string(),
         ARGS.port.to_string()
     );
+
+    if !ARGS.admin_enabled() {
+        log::warn!(
+            "Admin access is off. Set MICROBIN_ADMIN_PASSWORD to a password of your own to use it."
+        );
+    }
 
     match fs::create_dir_all(format!("{}/public", ARGS.data_dir)) {
         Ok(dir) => dir,
@@ -104,7 +152,11 @@ async fn main() -> std::io::Result<()> {
     HttpServer::new(move || {
         App::new()
             .app_data(data.clone())
+            // inside NormalizePath, so that it sees the path as routed
+            .wrap(middleware::from_fn(limit_password_guesses))
             .wrap(middleware::NormalizePath::trim())
+            // browsers must not guess an upload into something that runs
+            .wrap(middleware::DefaultHeaders::new().add((header::X_CONTENT_TYPE_OPTIONS, "nosniff")))
             .wrap(
                 middleware::Logger::new(r#"%{r}a "%r" %s %b "%{Referer}i" "%{User-Agent}i" %T"#)
             // `%{r}a` is actix's built‑in "real ip" token, which uses

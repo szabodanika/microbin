@@ -29,9 +29,6 @@
   {% if args.public_path_as_str() != "" %}
   <button id="copy-url-button" class="small-button">Copy URL</button>
   {%- endif %}
-  {% if pasta.encrypt_client && pasta.attachments.is_some() %}
-  <button id="download-all-encrypted-button" class="small-button">Download all (Decrypted Zip)</button>
-  {%- endif %}
   {% if pasta.attachments.is_some() %}
   <select style="margin-left: 1rem" id="view-selector" class="small-button">
     <option value="gallery">Gallery</option>
@@ -39,7 +36,7 @@
     <option value="list">List</option>
   </select>
   {%- endif %}
-  {% if !pasta.encrypt_client && pasta.attachments.is_some() %}
+  {% if !pasta.encrypt_server && pasta.attachments.is_some() %}
   <button id="download-all-unencrypted-button" class="small-button" onclick="window.location.href='{{ args.public_path_as_str() }}/archive/{{pasta.id_as_animals()}}'">Download all as ZIP</button>
   {%- endif %}
   
@@ -50,7 +47,7 @@
 {% if pasta.encrypt_client %}
 <span style="margin-left: auto; margin-right: auto; display: flex;
 justify-content: center; align-items: center;">
-  <div id="decryption">
+  <div id="decryption" {% if pasta.encrypted_key.is_some() %}data-encrypted-key="{{ pasta.encrypted_key.as_ref().unwrap() }}"{% endif %}>
     {% if pasta.encrypt_client %}
     <label for="password-field" style="margin-bottom: 0.5em;">
       Please enter your key to decrypt this upload. <sup> <a href="{{ args.public_path_as_str() }}/guide#encryption">?</a></sup>
@@ -68,7 +65,7 @@ justify-content: center; align-items: center;">
     {%- endif %}
     {% if pasta.file.is_some() && !pasta.file_embeddable() %}
     <button class="small-button" id="download-button" style="margin-right:
-  0.5rem">
+  0.5rem" data-filename="{{pasta.file.as_ref().unwrap().display_name()}}">
       <b>
         Download {{pasta.file.as_ref().unwrap().display_name()}}
         [{{pasta.file.as_ref().unwrap().size}}]
@@ -85,11 +82,11 @@ justify-content: center; align-items: center;">
 <div class="code-container">
   <div style="clear: both;">
     {% if pasta.extension == "auto" || pasta.encrypt_client %}
-    <pre><code id="code">{{pasta.content_escaped()}}</code></pre>
+    <pre><code id="code">{{pasta.content_escaped()|safe}}</code></pre>
     {% else if args.highlightsyntax %}
-    <pre><code id="code">{{pasta.content_syntax_highlighted()}}</code></pre>
+    <pre><code id="code">{{pasta.content_syntax_highlighted()|safe}}</code></pre>
     {% else %}
-    <pre><code id="code">{{pasta.content_not_highlighted()}}</code></pre>
+    <pre><code id="code">{{pasta.content_not_highlighted()|safe}}</code></pre>
     {%- endif %}
   </div>
 </div>
@@ -210,15 +207,12 @@ pasta.file_embeddable() && !pasta.encrypt_client && !pasta.attachments.is_some()
 
 <script type="text/javascript" src="{{ args.public_path_as_str() }}/static/highlight/highlight.min.js"></script>
 <link rel="stylesheet" href="{{ args.public_path_as_str()}}/static/highlight/highlight.min.css">
-{% if pasta.encrypt_client && pasta.attachments.is_some() %}
-<script type="text/javascript" src="{{ args.public_path_as_str() }}/static/jszip.min.js"></script>
-{%- endif %}
 
 <script>
   const copyURLBtn = document.getElementById("copy-url-button")
   const copyTextBtn = document.getElementById("copy-text-button")
   const copyRedirectBtn = document.getElementById("copy-redirect-button")
-  var content = `{{ pasta.content_escaped() }}`
+  var content = `{{ pasta.content_escaped()|safe }}`
   const contentElement = document.getElementById("code");
   const url = (`{{ args.short_path_as_str()}}` === "") ? `{{ args.public_path_as_str() }}/upload/{{pasta.id_as_animals()}}` : `{{ args.short_path_as_str()}}/p/{{pasta.id_as_animals()}}`
   const redirect_url = (`{{ args.short_path_as_str()}}` === "") ? `{{ args.public_path_as_str() }}/url/{{pasta.id_as_animals()}}` : `{{ args.short_path_as_str()}}/u/{{pasta.id_as_animals()}}`
@@ -323,96 +317,73 @@ pasta.file_embeddable() && !pasta.encrypt_client && !pasta.attachments.is_some()
 
   // {% if pasta.encrypt_client %}
 
-  const decryptDiv = document.getElementById('decryption');
+  const decryption = document.getElementById('decryption');
   const decryptButton = document.getElementById('decrypt-button');
   const passwordField = document.getElementById("password-field");
   const downloadButton = document.getElementById('download-button');
+  const encryptedContent = contentElement ? content : "";
 
-  // {% if pasta.file.is_some() %}
-  // Set up event listener for download link click
-  downloadButton.addEventListener('click', async (event) => {
-    event.preventDefault(); // prevent default click behavior
-
+  /** The keys for this upload, or null after telling the user why not. */
+  async function unlock() {
     if (passwordField.value.trim() == "") {
       passwordField.focus();
-      return false;
+      return null;
     }
-
-    // Fetch encrypted file from server
-    const formData = new FormData();
-
-    // {% if pasta.encrypted_key.is_some() %}
-    let key = decryptWithPassword(passwordField.value.trim(), "{{ pasta.encrypted_key.as_ref().unwrap() }}");
-    // {%- endif %}
-    formData.append('password', key);
-
-    const response = await fetch('{{ args.public_path_as_str() }}/secure_file/{{ pasta.id_as_animals() }}', {
-      method: 'POST',
-      body: formData,
-    })
-
-    // {% if pasta.file.is_some() %}
-    const encryptedFile = await response.text();
-
-    // Decrypt file contents
-    const decryptedContents = decryptFileWithPassword(passwordField.value.trim(), encryptedFile);
-    if (!decryptedContents) {
-      throw new Error('Failed to decrypt file');
+    if (!canEncryptInThisBrowser()) {
+      alert(INSECURE_CONTEXT_MESSAGE);
+      return null;
     }
-
-    // Create blob from decrypted file contents
-    const decryptedBlob = new Blob([decryptedContents], { type: 'application/octet-stream' });
-
-    // Create data URI for decrypted file
-    // const dataUri = `data:application/octet-stream;${encodeURIComponent(decryptedContents)}`;
-
-    // Create temporary anchor element
-    const tempAnchorEl = document.createElement('a');
-    // tempAnchorEl.href = dataUri;
-    tempAnchorEl.href = URL.createObjectURL(decryptedBlob);
-    tempAnchorEl.download = '{{pasta.file.as_ref().unwrap().display_name()}}';
-
-    // Programmatically click anchor element to trigger download
-    tempAnchorEl.click();
-
-    // {%- endif %}
-  });
-  // {% endif  %}
-
-  decryptButton.addEventListener("click", () => {
-    password = passwordField.value;
-
-    content = contentDecrypted = escapeHtml(decryptWithPassword(password, content));
-    if (contentDecrypted) {
-      contentElement.innerHTML = contentDecrypted;
-      // {% if pasta.extension == "auto" %}
-      hljs.highlightAll();
-      // {% endif  %}
-      contentElement.innerHTML = wrapStringInCodeLines(contentElement.innerHTML);
-      // decryptDiv.style.display = 'none';
-    }
-  });
-
-  function decryptWithPassword(password, encryptedHex) {
-    const passwordBytes = aesjs.utils.utf8.toBytes(password.padStart(32, "#"));
-    const encryptedBytes = aesjs.utils.hex.toBytes(encryptedHex);
-    const aesCtr = new aesjs.ModeOfOperation.ctr(passwordBytes);
-    const decryptedBytes = aesCtr.decrypt(encryptedBytes);
-    const res = aesjs.utils.utf8.fromBytes(decryptedBytes);
-
-    if (res.endsWith("!0K")) {
-      return res.substring(0, res.length - "!0K".length);
-    } else {
+    try {
+      return await openSecret(passwordField.value, decryption.dataset.encryptedKey);
+    } catch {
+      alert(WRONG_KEY_MESSAGE);
       return null;
     }
   }
 
-  function decryptFileWithPassword(password, encryptedHex) {
-    const passwordBytes = aesjs.utils.utf8.toBytes(password.padStart(32, "#"));
-    const encryptedBytes = aesjs.utils.hex.toBytes(encryptedHex);
-    const aesCtr = new aesjs.ModeOfOperation.ctr(passwordBytes);
-    const decryptedBytes = aesCtr.decrypt(encryptedBytes);
-    return decryptedBytes;
+  async function downloadDecryptedFile(secret) {
+    const formData = new FormData();
+    formData.append('password', secret.serverPassword);
+    const response = await fetch('{{ args.public_path_as_str() }}/secure_file/{{ pasta.id_as_animals() }}', {
+      method: 'POST',
+      body: formData,
+      redirect: 'manual', // a wrong password is answered with a redirect
+    });
+    if (!response.ok) throw new Error(`download refused: ${response.status}`);
+    const decrypted = await secret.decryptBytes(new Uint8Array(await response.arrayBuffer()));
+
+    const anchor = document.createElement('a');
+    anchor.href = URL.createObjectURL(new Blob([decrypted], { type: 'application/octet-stream' }));
+    anchor.download = downloadButton.dataset.filename;
+    anchor.click();
+  }
+
+  if (downloadButton) {
+    downloadButton.addEventListener('click', async (event) => {
+      event.preventDefault();
+      const secret = await unlock();
+      if (secret) {
+        await downloadDecryptedFile(secret).catch(() => alert(WRONG_KEY_MESSAGE));
+      }
+    });
+  }
+
+  if (decryptButton) {
+    decryptButton.addEventListener("click", async () => {
+      const secret = await unlock();
+      if (!secret) return;
+      try {
+        content = escapeHtml(await secret.decryptText(encryptedContent));
+      } catch {
+        alert(WRONG_KEY_MESSAGE);
+        return;
+      }
+      contentElement.innerHTML = content;
+      // {% if pasta.extension == "auto" %}
+      hljs.highlightAll();
+      // {% endif  %}
+      contentElement.innerHTML = wrapStringInCodeLines(contentElement.innerHTML);
+    });
   }
 // {% endif %}
 
@@ -450,48 +421,6 @@ pasta.file_embeddable() && !pasta.encrypt_client && !pasta.attachments.is_some()
     });
   }
   applyViewChange(currentView || 'gallery');
-// {% endif %}
-
-// {% if pasta.encrypt_client && pasta.attachments.is_some() %}
-  const downloadAllEncryptedBtn = document.getElementById('download-all-encrypted-button');
-  if (downloadAllEncryptedBtn) {
-    downloadAllEncryptedBtn.addEventListener('click', async (event) => {
-      event.preventDefault();
-      if (passwordField.value.trim() == "") { passwordField.focus(); return false; }
-      downloadAllEncryptedBtn.textContent = "Processing...";
-      downloadAllEncryptedBtn.disabled = true;
-      try {
-        const zip = new JSZip();
-        const links = Array.from(document.querySelectorAll('.download-link'));
-        const uniqueLinks = new Map();
-        links.forEach(link => {
-          const filename = link.getAttribute('data-filename');
-          if (!uniqueLinks.has(filename)) uniqueLinks.set(filename, link.href);
-        });
-        const promises = [];
-        for (const [filename, url] of uniqueLinks) {
-          promises.push(fetch(url)
-            .then(r => r.arrayBuffer())
-            .then(buf => {
-              const hex = Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, "0")).join("");
-              const dec = decryptFileWithPassword(passwordField.value.trim(), hex);
-              if (dec) zip.file(filename, dec);
-            }));
-        }
-        await Promise.all(promises);
-        const content = await zip.generateAsync({type:"blob"});
-        const a = document.createElement('a');
-        a.href = URL.createObjectURL(content);
-        a.download = "{{pasta.id_as_animals()}}.zip";
-        a.click();
-      } catch (e) {
-        alert("Failed to generate zip. See console.");
-        console.error(e);
-      }
-      downloadAllEncryptedBtn.textContent = "Download all (Decrypted Zip)";
-      downloadAllEncryptedBtn.disabled = false;
-    });
-  }
 // {% endif %}
 </script>
 

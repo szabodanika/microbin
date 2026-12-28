@@ -1,40 +1,53 @@
 use crate::args::{Args, ARGS};
 use crate::endpoints::errors::ErrorTemplate;
-use crate::pasta::Pasta;
-use crate::util::animalnumbers::to_u64;
+use crate::pasta::{slug_to_id, Pasta};
 use crate::util::auth;
 use crate::util::db::update;
-use crate::util::hashids::to_u64 as hashid_to_u64;
-use crate::util::misc::remove_expired;
+use crate::util::misc::{is_web_url, remove_expired, unix_now};
+use crate::util::view_grants::{self, Purpose};
 use crate::AppState;
 use actix_multipart::Multipart;
 use actix_web::{get, post, web, Error, HttpRequest, HttpResponse};
 use askama::Template;
-use magic_crypt::{new_magic_crypt, MagicCryptTrait};
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Template)]
-#[template(path = "upload.html", escape = "none")]
+#[template(path = "upload.html")]
 struct PastaTemplate<'a> {
     pasta: &'a Pasta,
     args: &'a Args,
+}
+
+#[derive(Template)]
+#[template(path = "burn_warning.html")]
+struct BurnWarningTemplate<'a> {
+    args: &'a Args,
+}
+
+/// How a paste page was asked for.
+#[derive(Clone, Copy, PartialEq)]
+enum Visit {
+    /// The uploader looking at what they just saved: not a read.
+    Owner,
+    /// Someone, or some link preview bot, opening the address.
+    Link,
+    /// A form was submitted: a password, or "Show content".
+    Submitted,
 }
 
 fn pastaresponse(
     data: web::Data<AppState>,
     id: web::Path<String>,
     password: String,
-    skip_increment: bool,
+    visit: Visit,
 ) -> HttpResponse {
-    // get access to the pasta collection
-    let mut pastas = data.pastas.lock().unwrap();
+    let id = slug_to_id(&id);
 
-    let id = if ARGS.hash_ids {
-        hashid_to_u64(&id).unwrap_or(0)
-    } else {
-        to_u64(&id.into_inner()).unwrap_or(0)
-    };
+    data.check_password_unlocked(id, &password);
+
+    // get access to the pasta collection
+    let mut pastas = data.lock_pastas();
 
     // remove expired pastas (including this one if needed)
     remove_expired(&mut pastas);
@@ -43,7 +56,7 @@ fn pastaresponse(
     let mut index: usize = 0;
     let mut found: bool = false;
     for (i, pasta) in pastas.iter().enumerate() {
-        if pasta.id == id {
+        if Some(pasta.id) == id {
             index = i;
             found = true;
             break;
@@ -60,7 +73,18 @@ fn pastaresponse(
                 .finish();
         }
 
-        if !skip_increment {
+        // a wrong password must not use up a read
+        if pastas[index].encrypt_server && !pastas[index].verify_password(&password) {
+            return incorrect_password(&pastas[index]);
+        }
+
+        if visit == Visit::Link && ARGS.warn_before_burn && pastas[index].is_on_last_read() {
+            return HttpResponse::Ok()
+                .content_type("text/html; charset=utf-8")
+                .body(BurnWarningTemplate { args: &ARGS }.render().unwrap());
+        }
+
+        if visit != Visit::Owner {
             // increment read count
             pastas[index].read_count += 1;
 
@@ -68,50 +92,24 @@ fn pastaresponse(
             update(Some(&pastas), Some(&pastas[index]));
         }
 
-        let original_content = pastas[index].content.to_owned();
-
-        // decrypt content temporarily
-        if password != *"" && !original_content.is_empty() {
-            let res = decrypt(&original_content, &password);
-            if let Ok(..) = res {
-                pastas[index]
-                    .content
-                    .replace_range(.., res.unwrap().as_str());
-            } else {
-                return HttpResponse::Found()
-                    .append_header((
-                        "Location",
-                        format!("{}/auth/{}/incorrect", ARGS.public_path_as_str(), pastas[index].id_as_animals()),
-                    ))
-                    .finish();
-            }
-        }
-
         // serve pasta in template
-        let response = HttpResponse::Ok().content_type("text/html; charset=utf-8").body(
+        let mut response = HttpResponse::Ok();
+        response.content_type("text/html; charset=utf-8");
+        // the files this page links to belong to the read just counted
+        if pastas[index].burn_after_reads > 0 && pastas[index].has_file() {
+            response.cookie(view_grants::issue(Purpose::Viewer, &pastas[index]));
+        }
+        let response = response.body(
             PastaTemplate {
-                pasta: &pastas[index],
+                pasta: &pastas[index].readable(&password),
                 args: &ARGS,
             }
             .render()
             .unwrap(),
         );
 
-        if pastas[index].content != original_content {
-            pastas[index].content = original_content;
-        }
-
-        // get current unix time in seconds
-        let timenow: i64 = match SystemTime::now().duration_since(UNIX_EPOCH) {
-            Ok(n) => n.as_secs(),
-            Err(_) => {
-                log::error!("SystemTime before UNIX EPOCH!");
-                0
-            }
-        } as i64;
-
         // update last read time
-        pastas[index].last_read = timenow;
+        pastas[index].last_read = unix_now();
 
         // save the updated read count
         update(Some(&pastas), Some(&pastas[index]));
@@ -132,7 +130,7 @@ pub async fn postpasta(
     payload: Multipart,
 ) -> Result<HttpResponse, Error> {
     let password = auth::password_from_multipart(payload).await?;
-    Ok(pastaresponse(data, id, password, false))
+    Ok(pastaresponse(data, id, password, Visit::Submitted))
 }
 
 #[post("/p/{id}")]
@@ -142,7 +140,7 @@ pub async fn postshortpasta(
     payload: Multipart,
 ) -> Result<HttpResponse, Error> {
     let password = auth::password_from_multipart(payload).await?;
-    Ok(pastaresponse(data, id, password, false))
+    Ok(pastaresponse(data, id, password, Visit::Submitted))
 }
 
 #[get("/upload/{id}")]
@@ -151,61 +149,25 @@ pub async fn getpasta(
     id: web::Path<String>,
     req: HttpRequest,
 ) -> HttpResponse {
-    let mut skip_increment = false;
+    // the uploader's first look at their own paste does not count as a read
+    let visit = match view_grants::redeem(&req, Purpose::Owner, &id) {
+        Some(_) => Visit::Owner,
+        None => Visit::Link,
+    };
 
-    // the user attached an owner_token. likely they're the same user that created the pasta
-    // but let's verify it just in case
-    if let Some(cookie) = req.cookie("owner_token") {
-        if verify_owner_token(cookie.value(), &id) {
-            // yay, it really is the same user and their cookie isn't expired
-            // so let's skip incrementing the read count
-            skip_increment = true;
-        }
-    }
-
-    pastaresponse(data, id, String::from(""), skip_increment)
-}
-
-// when creating a pasta, the owner is issued a token with a 15-second expiration
-// this token is used to avoid incrementing the read count of the pasta when the owner views it
-fn verify_owner_token(token: &str, id: &str) -> bool {
-    // decode the token
-    if let Ok(numbers) = crate::util::hashids::HARSH.decode(token) {
-        if numbers.len() == 2 {
-            let expiry = numbers[0];
-            let token_id = numbers[1];
-            let timenow = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
-
-            // verify the token is valid
-            let target_id = if ARGS.hash_ids {
-                hashid_to_u64(id).unwrap_or(0)
-            } else {
-                to_u64(id).unwrap_or(0)
-            };
-
-            if token_id == target_id && expiry > timenow {
-                // yay, it's valid
-                return true;
-            }
-        }
-    }
-    false
+    pastaresponse(data, id, String::from(""), visit)
 }
 
 #[get("/p/{id}")]
 pub async fn getshortpasta(data: web::Data<AppState>, id: web::Path<String>) -> HttpResponse {
-    pastaresponse(data, id, String::from(""), false)
+    pastaresponse(data, id, String::from(""), Visit::Link)
 }
 
 fn urlresponse(data: web::Data<AppState>, id: web::Path<String>) -> HttpResponse {
     // get access to the pasta collection
-    let mut pastas = data.pastas.lock().unwrap();
+    let mut pastas = data.lock_pastas();
 
-    let id = if ARGS.hash_ids {
-        hashid_to_u64(&id).unwrap_or(0)
-    } else {
-        to_u64(&id.into_inner()).unwrap_or(0)
-    };
+    let id = slug_to_id(&id);
 
     // remove expired pastas (including this one if needed)
     remove_expired(&mut pastas);
@@ -215,7 +177,7 @@ fn urlresponse(data: web::Data<AppState>, id: web::Path<String>) -> HttpResponse
     let mut found: bool = false;
 
     for (i, pasta) in pastas.iter().enumerate() {
-        if pasta.id == id {
+        if Some(pasta.id) == id {
             index = i;
             found = true;
             break;
@@ -223,6 +185,16 @@ fn urlresponse(data: web::Data<AppState>, id: web::Path<String>) -> HttpResponse
     }
 
     if found {
+        // this route takes no password, so it cannot open encrypted pastes
+        if pastas[index].encrypt_server {
+            return HttpResponse::Found()
+                .append_header((
+                    "Location",
+                    format!("{}/auth/{}", ARGS.public_path_as_str(), pastas[index].id_as_animals()),
+                ))
+                .finish();
+        }
+
         // increment read count
         pastas[index].read_count += 1;
 
@@ -230,7 +202,7 @@ fn urlresponse(data: web::Data<AppState>, id: web::Path<String>) -> HttpResponse
         update(Some(&pastas), Some(&pastas[index]));
 
         // send redirect if it's a url pasta
-        if pastas[index].pasta_type == "url" {
+        if pastas[index].pasta_type == "url" && is_web_url(&pastas[index].content) {
             let response = HttpResponse::Found()
                 .append_header(("Location", String::from(&pastas[index].content)))
                 .finish();
@@ -281,13 +253,9 @@ pub async fn getrawpasta(
     id: web::Path<String>,
 ) -> Result<HttpResponse, Error> {
     // get access to the pasta collection
-    let mut pastas = data.pastas.lock().unwrap();
+    let mut pastas = data.lock_pastas();
 
-    let id = if ARGS.hash_ids {
-        hashid_to_u64(&id).unwrap_or(0)
-    } else {
-        to_u64(&id.into_inner()).unwrap_or(0)
-    };
+    let id = slug_to_id(&id);
 
     // remove expired pastas (including this one if needed)
     remove_expired(&mut pastas);
@@ -296,7 +264,7 @@ pub async fn getrawpasta(
     let mut index: usize = 0;
     let mut found: bool = false;
     for (i, pasta) in pastas.iter().enumerate() {
-        if pasta.id == id {
+        if Some(pasta.id) == id {
             index = i;
             found = true;
             break;
@@ -353,14 +321,12 @@ pub async fn postrawpasta(
 ) -> Result<HttpResponse, Error> {
     let password = auth::password_from_multipart(payload).await?;
 
-    // get access to the pasta collection
-    let mut pastas = data.pastas.lock().unwrap();
+    let id = slug_to_id(&id);
 
-    let id = if ARGS.hash_ids {
-        hashid_to_u64(&id).unwrap_or(0)
-    } else {
-        to_u64(&id.into_inner()).unwrap_or(0)
-    };
+    data.check_password_unlocked(id, &password);
+
+    // get access to the pasta collection
+    let mut pastas = data.lock_pastas();
 
     // remove expired pastas (including this one if needed)
     remove_expired(&mut pastas);
@@ -369,7 +335,7 @@ pub async fn postrawpasta(
     let mut index: usize = 0;
     let mut found: bool = false;
     for (i, pasta) in pastas.iter().enumerate() {
-        if pasta.id == id {
+        if Some(pasta.id) == id {
             index = i;
             found = true;
             break;
@@ -386,30 +352,15 @@ pub async fn postrawpasta(
                 .finish());
         }
 
+        if pastas[index].encrypt_server && !pastas[index].verify_password(&password) {
+            return Ok(incorrect_password(&pastas[index]));
+        }
+
         // increment read count
         pastas[index].read_count += 1;
 
         // save the updated read count
         update(Some(&pastas), Some(&pastas[index]));
-
-        let original_content = pastas[index].content.to_owned();
-
-        // decrypt content temporarily
-        if password != *"" {
-            let res = decrypt(&original_content, &password);
-            if res.is_ok() {
-                pastas[index]
-                    .content
-                    .replace_range(.., res.unwrap().as_str());
-            } else {
-                return Ok(HttpResponse::Found()
-                    .append_header((
-                        "Location",
-                        format!("{}/auth/{}/incorrect", ARGS.public_path_as_str(), pastas[index].id_as_animals()),
-                    ))
-                    .finish());
-            }
-        }
 
         // get current unix time in seconds
         let timenow: i64 = match SystemTime::now().duration_since(UNIX_EPOCH) {
@@ -429,11 +380,7 @@ pub async fn postrawpasta(
         // send raw content of pasta
         let response = Ok(HttpResponse::Ok()
             .content_type("text/plain; charset=utf-8")
-            .body(pastas[index].content.to_owned()));
-
-        if pastas[index].content != original_content {
-            pastas[index].content = original_content;
-        }
+            .body(pastas[index].readable(&password).content));
 
         return response;
     }
@@ -444,8 +391,11 @@ pub async fn postrawpasta(
         .body(String::from("Upload not found! :-(")))
 }
 
-fn decrypt(text_str: &str, key_str: &str) -> Result<String, magic_crypt::MagicCryptError> {
-    let mc = new_magic_crypt!(key_str, 256);
-
-    mc.decrypt_base64_to_string(text_str)
+fn incorrect_password(pasta: &Pasta) -> HttpResponse {
+    HttpResponse::Found()
+        .append_header((
+            "Location",
+            format!("{}/auth/{}/incorrect", ARGS.public_path_as_str(), pasta.id_as_animals()),
+        ))
+        .finish()
 }

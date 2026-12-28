@@ -4,27 +4,22 @@ use actix_web::{get, post, web, Error, HttpResponse};
 use crate::args::ARGS;
 use crate::endpoints::errors::ErrorTemplate;
 
-use crate::util::animalnumbers::to_u64;
+use crate::pasta::slug_to_id;
 use crate::util::auth;
 use crate::util::db::delete;
-use crate::util::hashids::to_u64 as hashid_to_u64;
-use crate::util::misc::{decrypt, remove_expired};
+use crate::util::misc::remove_expired;
 use crate::AppState;
 use askama::Template;
 use std::fs;
 
 #[get("/remove/{id}")]
 pub async fn remove(data: web::Data<AppState>, id: web::Path<String>) -> HttpResponse {
-    let mut pastas = data.pastas.lock().unwrap();
+    let mut pastas = data.lock_pastas();
 
-    let id = if ARGS.hash_ids {
-        hashid_to_u64(&id).unwrap_or(0)
-    } else {
-        to_u64(&id.into_inner()).unwrap_or(0)
-    };
+    let id = slug_to_id(&id);
 
     for (i, pasta) in pastas.iter().enumerate() {
-        if pasta.id == id {
+        if Some(pasta.id) == id {
             // if it's encrypted or read-only, it needs password to be deleted
             // OR if it is not editable (public immutable), it needs admin password to be deleted
             if pasta.encrypt_server || pasta.readonly || !pasta.editable {
@@ -50,7 +45,7 @@ pub async fn remove(data: web::Data<AppState>, id: web::Path<String>) -> HttpRes
             // remove it from in-memory pasta list
             pastas.remove(i);
 
-            delete(Some(&pastas), Some(id));
+            delete(Some(&pastas), id);
 
             return HttpResponse::Found()
                 .append_header(("Location", format!("{}/list", ARGS.public_path_as_str())))
@@ -71,47 +66,29 @@ pub async fn post_remove(
     id: web::Path<String>,
     payload: Multipart,
 ) -> Result<HttpResponse, Error> {
-    let id = if ARGS.hash_ids {
-        hashid_to_u64(&id).unwrap_or(0)
-    } else {
-        to_u64(&id.into_inner()).unwrap_or(0)
-    };
+    let id = slug_to_id(&id);
 
-    let mut pastas = data.pastas.lock().unwrap();
+    // read the whole request first: a slow client must not hold the paste lock
+    let password = auth::password_from_multipart(payload).await?;
+    data.check_password_unlocked(id, &password);
+
+    let mut pastas = data.lock_pastas();
 
     remove_expired(&mut pastas);
 
-    let password = auth::password_from_multipart(payload).await?;
-
     for (i, pasta) in pastas.iter().enumerate() {
-        if pasta.id == id {
+        if Some(pasta.id) == id {
             if pastas[i].readonly || pastas[i].encrypt_server || !pastas[i].editable {
-                if password != *"" {
-                    let mut is_password_correct = false;
+                let is_admin = ARGS.is_admin_password(&password);
+                if !is_admin && !pasta.verify_password(&password) {
+                    return Ok(HttpResponse::Found()
+                        .append_header((
+                            "Location",
+                            format!("{}/auth_remove_private/{}/incorrect", ARGS.public_path_as_str(), pasta.id_as_animals()),
+                        ))
+                        .finish());
+                }
 
-                    if password == *ARGS.auth_admin_password {
-                        is_password_correct = true;
-                    }
-
-                    // if it is read-only, the content is not encrypted, but the key is
-                    if !is_password_correct && pastas[i].readonly {
-                        if let Some(ref encrypted_key) = pastas[i].encrypted_key {
-                            let res = decrypt(encrypted_key, &password);
-                            if let Ok(decrypted_key) = res {
-                                if decrypted_key == id.to_string() {
-                                    is_password_correct = true;
-                                }
-                            }
-                        }
-                    } else if !is_password_correct && pastas[i].encrypt_server {
-                        // if it is not read-only, the content is encrypted
-                        let res = decrypt(pastas[i].content.to_owned().as_str(), &password);
-                        if res.is_ok() {
-                            is_password_correct = true;
-                        }
-                    }
-
-                    if is_password_correct {
                 // remove the directory and all its contents
                 if fs::remove_dir_all(format!(
                     "{}/attachments/{}/",
@@ -123,33 +100,14 @@ pub async fn post_remove(
                     log::error!("Failed to delete directory for {}!", pasta.id_as_animals())
                 }
 
-                        // remove it from in-memory pasta list
-                        pastas.remove(i);
+                // remove it from in-memory pasta list
+                pastas.remove(i);
 
-                        delete(Some(&pastas), Some(id));
+                delete(Some(&pastas), id);
 
-                        return Ok(HttpResponse::Found()
-                            .append_header((
-                                "Location",
-                                format!("{}/list", ARGS.public_path_as_str()),
-                            ))
-                            .finish());
-                    } else {
-                        return Ok(HttpResponse::Found()
-                            .append_header((
-                                "Location",
-                                format!("{}/auth_remove_private/{}/incorrect", ARGS.public_path_as_str(), pasta.id_as_animals()),
-                            ))
-                            .finish());
-                    }
-                } else {
-                    return Ok(HttpResponse::Found()
-                        .append_header((
-                            "Location",
-                            format!("{}/auth_remove_private/{}/incorrect", ARGS.public_path_as_str(), pasta.id_as_animals()),
-                        ))
-                        .finish());
-                }
+                return Ok(HttpResponse::Found()
+                    .append_header(("Location", format!("{}/list", ARGS.public_path_as_str())))
+                    .finish());
             }
 
             return Ok(HttpResponse::Found()

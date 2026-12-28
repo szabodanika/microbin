@@ -3,13 +3,34 @@ use chrono::{Datelike, Local, TimeZone, Timelike};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::args::ARGS;
-use crate::util::animalnumbers::to_animal_names;
-use crate::util::hashids::to_hashids;
+use crate::util::animalnumbers::{to_animal_names, to_u64 as animal_names_to_u64};
+use crate::util::crypto::{decrypt_bytes, decrypt_text};
+use crate::util::hashids::{to_hashids, to_u64 as hashid_to_u64};
 use crate::util::syntaxhighlighter::html_highlight;
+
+/// Replaced in uploaded file names: spaces, and characters that are markup or
+/// that file systems and HTTP headers do not allow.
+const UNSAFE_NAME_CHARS: &str = " <>:\"\\|?*";
+
+/// Besides video and audio, the only types a browser may render from our origin.
+/// Anything else, SVG and HTML above all, could run script there and is sent as
+/// a download.
+const INLINE_TYPES: [&str; 8] = [
+    "application/pdf",
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "image/bmp",
+    "image/avif",
+    "image/x-icon",
+];
+const INLINE_MEDIA_PREFIXES: [&str; 2] = ["video/", "audio/"];
 
 #[derive(Serialize, Deserialize, PartialEq, Debug, Eq, Clone)]
 pub struct PastaFile {
@@ -21,7 +42,9 @@ impl PastaFile {
     pub fn from_unsanitized(path: &str) -> Result<Self, &'static str> {
         let path = Path::new(path);
         let name = path.file_name().ok_or("Path did not contain a file name")?;
-        let name = name.to_string_lossy().replace(' ', "_");
+        let name = name
+            .to_string_lossy()
+            .replace(|c: char| c.is_control() || UNSAFE_NAME_CHARS.contains(c), "_");
         Ok(Self {
             name,
             size: ByteSize::b(0),
@@ -49,6 +72,17 @@ impl PastaFile {
         extensions.iter().any(|&ext| lowercase_name.ends_with(ext))
     }
 
+    pub fn safe_to_show_inline(&self) -> bool {
+        mime_guess::from_path(&self.name)
+            .first_raw()
+            .is_some_and(|mime| {
+                INLINE_TYPES.contains(&mime)
+                    || INLINE_MEDIA_PREFIXES
+                        .iter()
+                        .any(|prefix| mime.starts_with(prefix))
+            })
+    }
+
     pub fn is_video(&self) -> bool {
         let lowercase_name = self.name.to_lowercase();
         let extensions = [
@@ -70,7 +104,7 @@ impl PastaFile {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Pasta {
     pub id: u64,
     pub content: String,
@@ -92,17 +126,100 @@ pub struct Pasta {
     pub pasta_type: String,
 }
 
+/// The slug that addresses the paste with this id in URLs and on disk.
+pub fn id_to_slug(id: u64) -> String {
+    if ARGS.hash_ids {
+        to_hashids(id)
+    } else {
+        to_animal_names(id)
+    }
+}
+
+/// The paste id a slug names. Only the exact slug the server hands out is
+/// accepted: id 0 is a real paste, so bad input must not fall back to it.
+pub fn slug_to_id(slug: &str) -> Option<u64> {
+    let id = if ARGS.hash_ids {
+        hashid_to_u64(slug).ok()?
+    } else {
+        animal_names_to_u64(slug).ok()?
+    };
+    (id_to_slug(id) == slug).then_some(id)
+}
+
 impl Pasta {
     pub fn id_as_animals(&self) -> String {
-        if ARGS.hash_ids {
-            to_hashids(self.id)
-        } else {
-            to_animal_names(self.id)
-        }
+        id_to_slug(self.id)
+    }
+
+    /// Whether the next read uses up a burn-after paste.
+    pub fn is_on_last_read(&self) -> bool {
+        self.burn_after_reads > 0 && self.read_count + 1 >= self.burn_after_reads
     }
 
     pub fn has_file(&self) -> bool {
         self.file.is_some()
+    }
+
+    /// The primary file followed by the other attachments.
+    pub fn files(&self) -> impl Iterator<Item = &PastaFile> {
+        self.file.iter().chain(self.attachments.iter().flatten())
+    }
+
+    /// The attached file a download asks for: the named one, or the primary file.
+    pub fn file_named(&self, name: Option<&str>) -> Option<&PastaFile> {
+        match name {
+            Some(name) => self.files().find(|file| file.name() == name),
+            None => self.file.as_ref(),
+        }
+    }
+
+    /// Where the server-encrypted copy of an attached file is stored. Old
+    /// uploads kept their only file as `data.enc`.
+    pub fn encrypted_file_path(&self, file_name: &str) -> String {
+        let directory = format!("{}/attachments/{}", ARGS.data_dir, self.id_as_animals());
+        let path = format!("{directory}/{file_name}.enc");
+        if Path::new(&path).exists() {
+            path
+        } else {
+            format!("{directory}/data.enc")
+        }
+    }
+
+    /// A copy for one response, with server-encrypted text decrypted. Decrypted
+    /// text must never reach the stored paste, which is written to disk.
+    pub fn readable(&self, password: &str) -> Pasta {
+        let mut readable = self.clone();
+        if self.encrypt_server {
+            if let Ok(content) = decrypt_text(&self.content, password) {
+                readable.content = content;
+            }
+        }
+        readable
+    }
+
+    /// Whether `password` may view or change this paste. An empty password never
+    /// matches, and neither does a paste that was not protected with one.
+    pub fn verify_password(&self, password: &str) -> bool {
+        if password.is_empty() {
+            return false;
+        }
+        // Read-only and private pastes keep their id, encrypted with the password.
+        // For secret pastes this field holds the browser's encrypted key instead.
+        let verifier = self.encrypted_key.as_deref().filter(|key| !key.is_empty());
+        if let (false, Some(verifier)) = (self.encrypt_client, verifier) {
+            return decrypt_text(verifier, password).is_ok_and(|id| id == self.id.to_string());
+        }
+        if self.readonly || !self.encrypt_server {
+            return false;
+        }
+        // pastes without a verifier: the password must open what they hold
+        if !self.content.is_empty() {
+            return decrypt_text(&self.content, password).is_ok();
+        }
+        self.files().next().is_some_and(|file| {
+            fs::read(self.encrypted_file_path(file.name()))
+                .is_ok_and(|encrypted| decrypt_bytes(&encrypted, password).is_ok())
+        })
     }
 
     pub fn total_size_as_string(&self) -> String {
@@ -284,5 +401,38 @@ impl Pasta {
 impl fmt::Display for Pasta {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.content)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_files_that_cannot_run_script_may_be_shown_inline() {
+        let shown = |name: &str| PastaFile::from_unsanitized(name).unwrap().safe_to_show_inline();
+        for name in [
+            "a.png", "a.JPG", "a.jpeg", "a.gif", "a.webp", "a.bmp", "a.ico", "a.pdf", "a.mp4",
+            "a.webm", "a.mov", "a.mp3", "a.ogg", "a.wav",
+        ] {
+            assert!(shown(name), "{name} should preview inline");
+        }
+        for name in ["a.svg", "a.SVG", "a.html", "a.xml", "a.js", "png", "a.png.svg"] {
+            assert!(!shown(name), "{name} must be a download");
+        }
+    }
+
+    #[test]
+    fn uploaded_names_lose_paths_and_markup_but_keep_ordinary_characters() {
+        let cases = [
+            ("../../etc/passwd", "passwd"),
+            ("a<svg\tonload=x>.txt", "a_svg_onload=x_.txt"),
+            ("x\"onfocus=\r\n.png", "x_onfocus=__.png"),
+            ("Q&A (final) résumé's-v2.pdf", "Q&A_(final)_résumé's-v2.pdf"),
+        ];
+        for (uploaded, stored) in cases {
+            let file = PastaFile::from_unsanitized(uploaded).expect(uploaded);
+            assert_eq!(file.name(), stored, "for upload name {uploaded:?}");
+        }
     }
 }
