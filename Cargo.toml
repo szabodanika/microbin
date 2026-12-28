@@ -55,7 +55,8 @@ serde = { version = "1.0.197", features = ["derive"] }
 sha2 = "0.10"
 syntect = { version = "5.2.0", default-features = false }
 webpki-roots = { version = "0.26", optional = true }
-zip = "2.4.2"
+# archives are only written uncompressed; the codecs would pull in system libraries
+zip = { version = "2.4.2", default-features = false }
 tempfile = "3.25.0"
 
 [dependencies.openssl]
