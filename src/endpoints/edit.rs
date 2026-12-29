@@ -15,9 +15,10 @@ use futures::TryStreamExt;
 #[template(path = "edit.html")]
 struct EditTemplate<'a> {
     pasta: &'a Pasta,
+    content: &'a str,
     args: &'a Args,
-    path: &'a String,
-    status: &'a String,
+    path: &'a str,
+    status: &'a str,
 }
 
 #[get("/edit/{id}")]
@@ -45,16 +46,19 @@ pub async fn get_edit(data: web::Data<AppState>, id: web::Path<String>) -> HttpR
                     .finish();
             }
 
-            return HttpResponse::Ok().content_type("text/html; charset=utf-8").body(
-                EditTemplate {
-                    pasta,
-                    args: &ARGS,
-                    path: &String::from("edit"),
-                    status: &String::from(""),
-                }
-                .render()
-                .unwrap(),
-            );
+            return HttpResponse::Ok()
+                .content_type("text/html; charset=utf-8")
+                .body(
+                    EditTemplate {
+                        pasta,
+                        content: &pasta.content,
+                        args: &ARGS,
+                        path: "edit",
+                        status: "",
+                    }
+                    .render()
+                    .unwrap(),
+                );
         }
     }
 
@@ -93,16 +97,19 @@ pub async fn get_edit_with_status(
                     .finish();
             }
 
-            return HttpResponse::Ok().content_type("text/html; charset=utf-8").body(
-                EditTemplate {
-                    pasta,
-                    args: &ARGS,
-                    path: &String::from("edit"),
-                    status: &status,
-                }
-                .render()
-                .unwrap(),
-            );
+            return HttpResponse::Ok()
+                .content_type("text/html; charset=utf-8")
+                .body(
+                    EditTemplate {
+                        pasta,
+                        content: &pasta.content,
+                        args: &ARGS,
+                        path: "edit",
+                        status: &status,
+                    }
+                    .render()
+                    .unwrap(),
+                );
         }
     }
 
@@ -151,16 +158,20 @@ pub async fn post_edit_private(
             return Ok(incorrect_private_password(&pastas[index]));
         }
         // serve pasta in template
-        return Ok(HttpResponse::Ok().content_type("text/html; charset=utf-8").body(
-            EditTemplate {
-                pasta: &pastas[index].readable(&password),
-                args: &ARGS,
-                path: &String::from("submit_edit_private"),
-                status: &String::from(""),
-            }
-            .render()
-            .unwrap(),
-        ));
+        let readable = pastas[index].readable(&password);
+        return Ok(HttpResponse::Ok()
+            .content_type("text/html; charset=utf-8")
+            .body(
+                EditTemplate {
+                    pasta: &readable,
+                    content: &readable.content,
+                    args: &ARGS,
+                    path: "submit_edit_private",
+                    status: "",
+                }
+                .render()
+                .unwrap(),
+            ));
     }
     Ok(HttpResponse::Ok()
         .content_type("text/html; charset=utf-8")
@@ -211,7 +222,11 @@ pub async fn post_submit_edit_private(
 
     if found && is_server_editable(&pastas[index]) {
         if !pastas[index].verify_password(&password) {
-            return Ok(incorrect_private_password(&pastas[index]));
+            return Ok(incorrect_edit_password(
+                &pastas[index],
+                &new_content,
+                "submit_edit_private",
+            ));
         }
         let key = new_key.unwrap_or_else(|| Key::new(&password));
         pastas[index].content = key.encrypt_text(&new_content);
@@ -262,16 +277,11 @@ pub async fn post_edit(
 
     let editable = pastas
         .iter()
-        .position(|pasta| Some(pasta.id) == id &&pasta.editable && !pasta.encrypt_client);
+        .position(|pasta| Some(pasta.id) == id && pasta.editable && !pasta.encrypt_client);
     if let Some(i) = editable {
         if (pastas[i].readonly || pastas[i].encrypt_server) && !pastas[i].verify_password(&password)
         {
-            return Ok(HttpResponse::Found()
-                .append_header((
-                    "Location",
-                    format!("{}/edit/{}/incorrect", ARGS.public_path_as_str(), pastas[i].id_as_animals()),
-                ))
-                .finish());
+            return Ok(incorrect_edit_password(&pastas[i], &new_content, "edit"));
         }
         pastas[i].content = if pastas[i].encrypt_server {
             new_key
@@ -299,6 +309,22 @@ pub async fn post_edit(
 /// Server-encrypted pastes whose owner can change them with their password.
 fn is_server_editable(pasta: &Pasta) -> bool {
     pasta.editable && pasta.encrypt_server && !pasta.encrypt_client
+}
+
+fn incorrect_edit_password(pasta: &Pasta, content: &str, path: &str) -> HttpResponse {
+    HttpResponse::Forbidden()
+        .content_type("text/html; charset=utf-8")
+        .body(
+            EditTemplate {
+                pasta,
+                content,
+                args: &ARGS,
+                path,
+                status: "incorrect",
+            }
+            .render()
+            .unwrap(),
+        )
 }
 
 fn incorrect_private_password(pasta: &Pasta) -> HttpResponse {

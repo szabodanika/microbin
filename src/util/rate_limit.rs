@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use actix_web::body::{BoxBody, MessageBody};
 use actix_web::dev::{ServiceRequest, ServiceResponse};
-use actix_web::http::{header, Method};
+use actix_web::http::{header, Method, StatusCode};
 use actix_web::middleware::Next;
 use actix_web::{Error, HttpResponse};
 use lazy_static::lazy_static;
@@ -20,7 +20,7 @@ use crate::args::ARGS;
 
 const MAX_FAILURES: usize = 10;
 const FAILURE_WINDOW: Duration = Duration::from_secs(60);
-/// Every answer to a wrong password redirects to a path ending in this.
+/// Redirect-based wrong-password answers point to a path ending in this.
 const WRONG_PASSWORD_SUFFIX: &str = "/incorrect";
 const UPLOAD_PATH: &str = "/upload";
 
@@ -101,11 +101,12 @@ pub async fn limit_password_guesses(
     };
 
     let response = next.call(request).await?;
-    let wrong_password = response
-        .headers()
-        .get(header::LOCATION)
-        .and_then(|location| location.to_str().ok())
-        .is_some_and(|location| location.ends_with(WRONG_PASSWORD_SUFFIX));
+    let wrong_password = response.status() == StatusCode::FORBIDDEN
+        || response
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|location| location.to_str().ok())
+            .is_some_and(|location| location.ends_with(WRONG_PASSWORD_SUFFIX));
     if wrong_password {
         attempt.failed(Instant::now());
     }
