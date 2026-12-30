@@ -1,16 +1,16 @@
-use crate::pasta::{Pasta, PastaFile};
-use crate::util::animalnumbers::to_animal_names;
+use crate::pasta::{id_to_slug, Pasta, PastaFile};
+use crate::util::crypto::Key;
 use crate::util::db::insert;
-use crate::util::hashids::to_hashids;
-use crate::util::misc::{encrypt, encrypt_file, is_valid_url};
+use crate::util::multipart::text_field;
+use crate::util::uploads::{is_in_progress, UploadInProgress};
+use crate::util::view_grants::{self, is_being_viewed, Purpose};
+use crate::util::misc::text_pasta_type;
 use crate::args::{Args, ARGS};
 use crate::AppState;
 use actix_multipart::Multipart;
 use actix_web::error::ErrorBadRequest;
-use actix_web::cookie::Cookie;
 use actix_web::{get, web, Error, HttpResponse, Responder};
 use askama::Template;
-use bytes::BytesMut;
 use bytesize::ByteSize;
 use futures::TryStreamExt;
 use log::warn;
@@ -109,6 +109,33 @@ pub fn is_valid_expiration(expiration: &str, max_expiry: &str) -> bool {
     current_index <= max_index
 }
 
+/// One animal name holds one of 64 values.
+const BITS_PER_NAME: u32 = 6;
+/// Ids are stored as signed 64-bit integers.
+const MAX_ID_BITS: u32 = 60;
+/// After this many taken ids in a row, addresses are getting crowded.
+const TRIES_PER_LENGTH: usize = 32;
+
+/// Picks an id nobody uses and claims it for this upload. The paste list must
+/// stay locked until the claim is made, so two uploads cannot get the same id.
+/// The id gets longer than configured only when the shorter ones run out.
+fn claim_new_id(pastas: &[Pasta]) -> (u64, UploadInProgress) {
+    let mut bits = ARGS.id_length * BITS_PER_NAME;
+    loop {
+        for _ in 0..TRIES_PER_LENGTH {
+            let id = rand::thread_rng().gen_range(0..1u64 << bits);
+            let slug = id_to_slug(id);
+            let taken = pastas.iter().any(|pasta| pasta.id == id)
+                || is_in_progress(&slug)
+                || is_being_viewed(&slug);
+            if !taken {
+                return (id, UploadInProgress::start(slug));
+            }
+        }
+        bits = (bits + BITS_PER_NAME).min(MAX_ID_BITS);
+    }
+}
+
 pub async fn create(
     data: web::Data<AppState>,
     mut payload: Multipart,
@@ -121,8 +148,12 @@ pub async fn create(
         }
     } as i64;
 
+    // the claim is held until the paste is stored, so that no other upload takes
+    // the id and the sweep keeps its attachments
+    let (id, _upload) = claim_new_id(&data.lock_pastas());
+
     let mut new_pasta = Pasta {
-        id: rand::thread_rng().gen::<u16>() as u64,
+        id,
         content: String::from(""),
         file: None,
         extension: String::from(""),
@@ -151,58 +182,30 @@ pub async fn create(
         };
         match field_name {
             "uploader_password" => {
-                while let Some(chunk) = field.try_next().await? {
-                    uploader_password
-                        .push_str(std::str::from_utf8(&chunk).unwrap().to_string().as_str());
-                }
+                uploader_password = text_field(&mut field).await?;
                 continue;
             }
             "random_key" => {
-                while let Some(chunk) = field.try_next().await? {
-                    random_key = std::str::from_utf8(&chunk).unwrap().to_string();
-                }
+                random_key = text_field(&mut field).await?;
                 continue;
             }
             "privacy" => {
-                while let Some(chunk) = field.try_next().await? {
-                    let privacy = std::str::from_utf8(&chunk).unwrap();
-                    new_pasta.private = match privacy {
-                        "public" => false,
-                        _ => true,
-                    };
-                    new_pasta.readonly = match privacy {
-                        "readonly" if ARGS.enable_readonly => true,
-                        _ => false,
-                    };
-                    new_pasta.encrypt_client = match privacy {
-                        "secret" => true,
-                        _ => false,
-                    };
-                    new_pasta.encrypt_server = match privacy {
-                        "private" => true,
-                        "secret" => true,
-                        _ => false,
-                    };
-                }
+                let privacy = text_field(&mut field).await?;
+                new_pasta.private = !matches!(privacy.as_str(), "public" | "");
+                new_pasta.readonly = privacy == "readonly" && ARGS.enable_readonly;
+                new_pasta.encrypt_client = privacy == "secret";
+                new_pasta.encrypt_server = matches!(privacy.as_str(), "private" | "secret");
             }
             "plain_key" => {
-                while let Some(chunk) = field.try_next().await? {
-                    plain_key = std::str::from_utf8(&chunk).unwrap().to_string();
-                }
+                plain_key = text_field(&mut field).await?;
                 continue;
             }
             "encrypted_random_key" => {
-                while let Some(chunk) = field.try_next().await? {
-                    new_pasta.encrypted_key =
-                        Some(std::str::from_utf8(&chunk).unwrap().to_string());
-                }
+                new_pasta.encrypted_key = Some(text_field(&mut field).await?);
                 continue;
             }
             "expiration" => {
-                let mut expiration_str = String::new();
-                while let Some(chunk) = field.try_next().await? {
-                    expiration_str = std::str::from_utf8(&chunk).unwrap().to_string();
-                }
+                let expiration_str = text_field(&mut field).await?;
 
                 if !is_valid_expiration(&expiration_str, &ARGS.max_expiry) {
                     return Err(ErrorBadRequest("Expiration exceeds maximum allowed"));
@@ -212,43 +215,30 @@ pub async fn create(
                 continue;
             }
             "burn_after" => {
-                while let Some(chunk) = field.try_next().await? {
-                    new_pasta.burn_after_reads = match std::str::from_utf8(&chunk).unwrap() {
-                        "1" => 1,
-                        "10" => 10,
-                        "100" => 100,
-                        "1000" => 1000,
-                        "10000" => 10000,
-                        "0" => 0,
-                        _ => {
-                            log::error!("{}", "Unexpected burn after value!");
-                            0
-                        }
-                    };
-                }
-
+                new_pasta.burn_after_reads = match text_field(&mut field).await?.as_str() {
+                    "1" => 1,
+                    "10" => 10,
+                    "100" => 100,
+                    "1000" => 1000,
+                    "10000" => 10000,
+                    "0" => 0,
+                    _ => {
+                        log::error!("{}", "Unexpected burn after value!");
+                        0
+                    }
+                };
                 continue;
             }
             "content" => {
-                let mut buf = BytesMut::new();
-                while let Some(chunk) = field.try_next().await? {
-                    buf.extend_from_slice(&chunk);
-                }
-                if !buf.is_empty() {
-                    new_pasta.content = String::from_utf8(buf.to_vec())
-                        .map_err(|_| ErrorBadRequest("Invalid UTF-8 in content"))?;
-                    new_pasta.pasta_type = if is_valid_url(new_pasta.content.as_str()) {
-                        String::from("url")
-                    } else {
-                        String::from("text")
-                    };
+                let content = text_field(&mut field).await?;
+                if !content.is_empty() {
+                    new_pasta.pasta_type = text_pasta_type(&content).to_string();
+                    new_pasta.content = content;
                 }
                 continue;
             }
             "syntax_highlight" => {
-                while let Some(chunk) = field.try_next().await? {
-                    new_pasta.extension = std::str::from_utf8(&chunk).unwrap().to_string();
-                }
+                new_pasta.extension = text_field(&mut field).await?;
                 continue;
             }
             "file" => {
@@ -331,21 +321,26 @@ pub async fn create(
         }
     }
 
-    let id = new_pasta.id;
-
-    if plain_key != *"" && new_pasta.readonly {
-        new_pasta.encrypted_key = Some(encrypt(id.to_string().as_str(), &plain_key));
-    }
-
-    if new_pasta.encrypt_server && !new_pasta.readonly && new_pasta.content != *"" {
-        if new_pasta.encrypt_client {
-            new_pasta.content = encrypt(&new_pasta.content, &random_key);
+    // secret pastes use this field for the browser's encrypted key
+    let server_password = new_pasta.encrypt_server && !new_pasta.encrypt_client;
+    let needs_verifier = plain_key != *"" && (new_pasta.readonly || server_password);
+    let encrypts_contents = new_pasta.encrypt_server && !new_pasta.readonly;
+    // one key derivation serves everything stored for this paste
+    let key = (needs_verifier || encrypts_contents).then(|| {
+        Key::new(if new_pasta.encrypt_client {
+            &random_key
         } else {
-            new_pasta.content = encrypt(&new_pasta.content, &plain_key);
-        }
+            &plain_key
+        })
+    });
+
+    if let Some(key) = key.as_ref().filter(|_| needs_verifier) {
+        new_pasta.encrypted_key = Some(key.encrypt_text(&id.to_string()));
     }
 
-    if new_pasta.encrypt_server && !new_pasta.readonly {
+    if let Some(key) = key.as_ref().filter(|_| encrypts_contents) {
+        new_pasta.content = key.encrypt_text(&new_pasta.content);
+
         let mut files_to_encrypt: Vec<&PastaFile> = Vec::new();
         if let Some(file) = &new_pasta.file {
             files_to_encrypt.push(file);
@@ -363,18 +358,17 @@ pub async fn create(
                 &new_pasta.id_as_animals(),
                 &file.name()
             );
-            if new_pasta.encrypt_client {
-                encrypt_file(&random_key, &filepath).expect("Failed to encrypt file with random key")
-            } else {
-                encrypt_file(&plain_key, &filepath).expect("Failed to encrypt file with plain key")
-            }
+            key.encrypt_file(&filepath).expect("Failed to encrypt file");
         }
     }
 
     let encrypt_server = new_pasta.encrypt_server;
 
+    // lets the uploader look at an unencrypted paste without using up a read
+    let owner_cookie = (!encrypt_server).then(|| view_grants::issue(Purpose::Owner, &new_pasta));
+
     {
-        let mut pastas = data.pastas.lock().unwrap();
+        let mut pastas = data.lock_pastas();
         pastas.push(new_pasta);
 
         for (_, pasta) in pastas.iter().enumerate() {
@@ -384,38 +378,18 @@ pub async fn create(
         }
     }
 
-    let slug = if ARGS.hash_ids {
-        to_hashids(id)
-    } else {
-        to_animal_names(id)
-    };
+    let slug = id_to_slug(id);
 
-    if encrypt_server {
-        Ok(HttpResponse::Found()
+    match owner_cookie {
+        None => Ok(HttpResponse::Found()
             .append_header(("Location", format!("{}/auth/{}/success", ARGS.public_path_as_str(), slug)))
-            .finish())
-    } else {
-        // Generate time-limited token for initial view using Hashids
-        let timenow = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        let expiry = timenow + 15; // 15 seconds validity
-        
-        // Use global HARSH instance
-        let encoded_token = crate::util::hashids::HARSH.encode(&[expiry, id]);
-
-        Ok(HttpResponse::Found()
+            .finish()),
+        Some(cookie) => Ok(HttpResponse::Found()
             .append_header((
                 "Location",
                 format!("{}/upload/{}", ARGS.public_path_as_str(), slug),
             ))
-            .cookie(
-                Cookie::build("owner_token", encoded_token)
-                    .path("/")
-                    .max_age(actix_web::cookie::time::Duration::seconds(15))
-                    .finish(),
-            )
-            .finish())
+            .cookie(cookie)
+            .finish()),
     }
 }

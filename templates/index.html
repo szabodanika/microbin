@@ -314,22 +314,26 @@
         // {% if args.encryption_client_side || args.encryption_server_side || args.enable_readonly %}
         if (passwordField.value.trim() != "") {
             if (privacyDropdown.value == "secret") {
+                if (!canEncryptInThisBrowser()) {
+                    alert(INSECURE_CONTEXT_MESSAGE);
+                    return false;
+                }
                 submitButton.disabled = true;
                 submitButton.value = 'Encrypting...';
                 // Yield to UI to allow text update
                 await new Promise(r => setTimeout(r, 10));
 
-                let randomKey = Array.from(Array(16), () => Math.floor(Math.random() * 36).toString(36)).join('');
-                hiddenRandomKeyField.value = randomKey;
-                hiddenEncryptedRandomKeyField.value = encryptWithPassword(passwordField.value, randomKey);
+                const secret = await newSecret(passwordField.value);
+                hiddenRandomKeyField.value = secret.serverPassword;
+                hiddenEncryptedRandomKeyField.value = secret.kdfParams;
                 if (contentInput.value.trim() != "") {
-                    content.value = encryptWithPassword(passwordField.value.trim(), contentInput.value);
+                    content.value = await secret.encryptText(contentInput.value);
                 } else {
                     content.value = contentInput.value;
                 }
                 hiddenPlainKeyField.name = "";
                 // {% if !args.no_file_upload %}
-                await encryptFile();
+                await encryptFile(secret);
                 // {%- endif %}
             } else {
                 hiddenPlainKeyField.value = passwordField.value;
@@ -401,22 +405,7 @@
         }, 1000);
     };
 
-    function encryptWithPassword(password, plaintext) {
-        const passwordBytes = aesjs.utils.utf8.toBytes(password.padStart(32, "#"));
-        const plaintextBytes = aesjs.utils.utf8.toBytes(plaintext + "!0K");
-        const aesCtr = new aesjs.ModeOfOperation.ctr(passwordBytes);
-        const encryptedBytes = aesCtr.encrypt(plaintextBytes);
-        return aesjs.utils.hex.fromBytes(encryptedBytes);
-    }
-
     // {% if !args.no_file_upload %}
-    function encryptFileWithPassword(password, bytes) {
-        const passwordBytes = aesjs.utils.utf8.toBytes(password.padStart(32, "#"));
-        const aesCtr = new aesjs.ModeOfOperation.ctr(passwordBytes);
-        const encryptedBytes = aesCtr.encrypt(bytes);
-        return aesjs.utils.hex.fromBytes(encryptedBytes);
-    }
-
     function fileOversized() {
         if (hiddenFileButton.files.length > 0) {
             const fileSize = hiddenFileButton.files.item(0).size;
@@ -441,7 +430,7 @@
         return false;
     }
 
-    function encryptFile() {
+    function encryptFile(secret) {
         return new Promise((resolve, reject) => {
             if (hiddenFileButton.files.length > 0) {
                 // If multiple files and encrypting, zip them first
@@ -464,8 +453,8 @@
 
                      Promise.all(promises).then(() => {
                         zip.generateAsync({type:"blob"}).then((content) => {
-                            content.arrayBuffer().then((buffer) => {
-                                const encryptedContents = encryptFileWithPassword(passwordField.value.trim(), new Uint8Array(buffer));
+                            content.arrayBuffer().then(async (buffer) => {
+                                const encryptedContents = await secret.encryptBytes(new Uint8Array(buffer));
                                 const encryptedFile = new File([encryptedContents], "archive.zip.enc", { type: "application/octet-stream" });
                                 
                                 let container = new DataTransfer();
@@ -485,8 +474,8 @@
                         const file = hiddenFileButton.files[i];
                         const promise = new Promise((fileResolve, fileReject) => {
                             const reader = new FileReader();
-                            reader.onload = function (event) {
-                                const encryptedContents = encryptFileWithPassword(passwordField.value.trim(), new Uint8Array(event.target.result));
+                            reader.onload = async function (event) {
+                                const encryptedContents = await secret.encryptBytes(new Uint8Array(event.target.result));
                                 // Replace selected file with its encrypted version
                                 const encryptedFile = new File([encryptedContents], file.name + ".enc", { type: file.type });
                                 fileResolve(encryptedFile);

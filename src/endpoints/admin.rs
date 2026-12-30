@@ -1,6 +1,7 @@
 use crate::args::{Args, ARGS};
 use crate::pasta::Pasta;
 use crate::util::misc::remove_expired;
+use crate::util::multipart::text_field;
 use crate::util::version::{fetch_latest_version, Version, CURRENT_VERSION};
 use crate::AppState;
 use actix_multipart::Multipart;
@@ -36,28 +37,17 @@ pub async fn post_admin(
 
     while let Some(mut field) = payload.try_next().await? {
         if field.name() == Some("username") {
-            while let Some(chunk) = field.try_next().await? {
-                username.push_str(std::str::from_utf8(&chunk).unwrap().to_string().as_str());
-            }
+            username = text_field(&mut field).await?;
         } else if field.name() == Some("password") {
-            while let Some(chunk) = field.try_next().await? {
-                password.push_str(std::str::from_utf8(&chunk).unwrap().to_string().as_str());
-            }
+            password = text_field(&mut field).await?;
         }
     }
 
-    if username != **ARGS.auth_admin_username || password != *ARGS.auth_admin_password {
+    if username != **ARGS.auth_admin_username || !ARGS.is_admin_password(&password) {
         return Ok(HttpResponse::Found()
             .append_header(("Location", format!("{}/auth_admin/incorrect", ARGS.public_path_as_str())))
             .finish());
     }
-
-    let mut pastas = data.pastas.lock().unwrap();
-
-    remove_expired(&mut pastas);
-
-    // sort pastas in reverse-chronological order of creation time
-    pastas.sort_by(|a, b| b.created.cmp(&a.created));
 
     // todo status report more sophisticated
     let mut status = "OK";
@@ -66,11 +56,6 @@ pub async fn post_admin(
     if ARGS.public_path.is_none() {
         status = "WARNING";
         message = "Warning: No public URL set with --public-path parameter. QR code and URL Copying functions have been disabled"
-    }
-
-    if *ARGS.auth_admin_username == "admin" && *ARGS.auth_admin_password == "m1cr0b1n" {
-        status = "WARNING";
-        message = "Warning: You are using the default admin login details. This is a security risk, please change them."
     }
 
     let update;
@@ -90,6 +75,14 @@ pub async fn post_admin(
     } else {
         update = None;
     }
+
+    // locked only now: nothing may be awaited while the paste lock is held
+    let mut pastas = data.lock_pastas();
+
+    remove_expired(&mut pastas);
+
+    // sort pastas in reverse-chronological order of creation time
+    pastas.sort_by(|a, b| b.created.cmp(&a.created));
 
     Ok(HttpResponse::Ok().content_type("text/html; charset=utf-8").body(
         AdminTemplate {

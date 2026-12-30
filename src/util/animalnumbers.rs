@@ -45,12 +45,21 @@ pub fn to_u64(animal_names: &str) -> Result<u64, &str> {
         match animal_index {
             None => return Err("Failed to convert animal name to u64!"),
             Some(idx) => {
-                result = result * ANIMAL_COUNT + (idx as u64);
+                result = result
+                    .checked_mul(ANIMAL_COUNT)
+                    .and_then(|shifted| shifted.checked_add(idx as u64))
+                    .ok_or("Animal names do not fit in a u64!")?;
             }
         }
     }
 
     Ok(result)
+}
+
+#[test]
+fn test_animal_name_overflow_is_an_error() {
+    let too_long = format!("eel{}", "-ant".repeat(11));
+    assert!(to_u64(&too_long).is_err(), "{too_long} parsed");
 }
 
 #[test]

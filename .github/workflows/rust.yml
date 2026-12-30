@@ -20,3 +20,16 @@ jobs:
       run: cargo build --verbose
     - name: Run tests
       run: cargo test --verbose
+
+  docker:
+
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v3
+    - name: Build image
+      run: docker build -t microbin:ci .
+    - name: Check that the image serves the front page
+      run: |
+        docker run -d --name microbin -p 8080:8080 microbin:ci
+        curl --fail --silent --show-error --retry 10 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8080/ || (docker logs microbin; exit 1)
