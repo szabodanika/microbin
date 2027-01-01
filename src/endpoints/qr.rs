@@ -36,13 +36,15 @@ pub async fn getqr(data: web::Data<AppState>, id: web::Path<String>) -> HttpResp
     }
 
     if found {
+        let short_path = ARGS.short_path.as_ref().filter(|short| !short.0.is_empty());
+
         // generate the QR code as an SVG - if its a file or text pastas, this will point to the /upload endpoint, otherwise to the /url endpoint, essentially directly taking the user to the url stored in the pasta
         let svg = misc::string_to_qr_svg(&match pastas[index].pasta_type.as_str() {
-            "url" => match ARGS.short_path.as_ref() {
+            "url" => match short_path {
                 Some(short) => format!("{short}/u/{id}"),
                 _ => format!("{}/url/{}", &ARGS.public_path_as_str(), &id),
             },
-            _ => match ARGS.short_path.as_ref() {
+            _ => match short_path {
                 Some(short) => format!("{short}/p/{id}"),
                 _ => format!("{}/upload/{}", &ARGS.public_path_as_str(), &id),
             },
